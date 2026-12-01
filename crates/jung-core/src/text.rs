@@ -7,12 +7,21 @@
 use crate::curved_label::PlacedChar;
 use crate::renderer::PixelBuffer;
 use jung_style::Color;
+use skrifa::GlyphId;
+use skrifa::font::glyph::outline::{
+    ControlBoundsSink, DrawMemory, DrawOptions, PathContourStart, PathSink,
+};
+use skrifa::font::metrics::LineBox;
+use skrifa::font::{Font, Kind};
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::kern::SubtableKind;
 use std::collections::HashMap;
 
 /// A loaded font face.
 #[derive(Clone)]
 pub struct FontFace {
-    data: Vec<u8>,
+    font: Font,
+    line_metrics: LineBox,
 }
 
 /// The font faces available to a render, keyed by the family name a style's
@@ -91,25 +100,33 @@ pub struct TextMetrics {
 impl FontFace {
     /// Load a font from raw TTF/OTF bytes.
     pub fn from_bytes(data: Vec<u8>) -> Option<Self> {
-        // Validate that ttf-parser can parse it
-        ttf_parser::Face::parse(&data, 0).ok()?;
-        Some(Self { data })
-    }
-
-    /// Get the parsed face (borrows data).
-    fn face(&self) -> ttf_parser::Face<'_> {
-        ttf_parser::Face::parse(&self.data, 0).unwrap()
+        let font = Font::new(data, 0)?;
+        let metrics = font.metrics();
+        let has_required_tables = matches!(font.kind(), Kind::Sfnt(..))
+            && (16..=16384).contains(&metrics.raw_units_per_em)
+            && metrics.num_glyphs > 0
+            && metrics.hhea_line.is_some();
+        if !has_required_tables {
+            return None;
+        }
+        let line_metrics = metrics.h_line()?;
+        Some(Self { font, line_metrics })
     }
 
     /// Rasterize a single glyph at the given pixel size.
     pub fn rasterize_glyph(&self, ch: char, size_px: f64) -> Option<RasterGlyph> {
-        let face = self.face();
-        let glyph_id = face.glyph_index(ch)?;
-        let units_per_em = face.units_per_em() as f64;
+        let glyph_id = self.font.charmap().map_unicode(ch)?;
+        let outline = self.font.outline_glyphs().get(glyph_id)?;
+        let units_per_em = self.font.units_per_em() as f64;
         let scale = size_px / units_per_em;
+        let draw_options = DrawOptions::new().with_contour_start(PathContourStart::ScanForward);
 
-        let bbox = face.glyph_bounding_box(glyph_id)?;
-        let advance_raw = face.glyph_hor_advance(glyph_id)? as f64;
+        let mut bounds = ControlBoundsSink::new();
+        outline
+            .draw(&draw_options, DrawMemory::Scratch, &mut bounds)
+            .ok()?;
+        let bbox = bounds.bounding_box()?;
+        let advance_raw = self.font.glyph_metrics().h_advance(glyph_id) as f64;
 
         let x_min = (bbox.x_min as f64 * scale).floor() as i32;
         let y_min = (bbox.y_min as f64 * scale).floor() as i32;
@@ -121,7 +138,9 @@ impl FontFace {
 
         // Rasterize using outline builder
         let mut rasterizer = GlyphRasterizer::new(width, height, x_min as f64, y_min as f64, scale);
-        face.outline_glyph(glyph_id, &mut rasterizer)?;
+        outline
+            .draw(&draw_options, DrawMemory::Scratch, &mut rasterizer)
+            .ok()?;
         let coverage = rasterizer.finish();
 
         Some(RasterGlyph {
@@ -134,33 +153,39 @@ impl FontFace {
         })
     }
 
+    fn kerning(&self, left: GlyphId, right: GlyphId) -> Option<i32> {
+        let kern = self.font.tables().kern().ok()?;
+        let subtable = kern.subtables().next()?.ok()?;
+        match subtable.kind().ok()? {
+            SubtableKind::Format0(table) => table.kerning(left, right),
+            SubtableKind::Format1(_) => None,
+            SubtableKind::Format2(table) => table.kerning(left, right),
+            SubtableKind::Format3(table) => table.kerning(left, right),
+        }
+    }
+
     /// Measure text without rasterizing.
     pub fn measure_text(&self, text: &str, size_px: f64) -> TextMetrics {
-        let face = self.face();
-        let units_per_em = face.units_per_em() as f64;
+        let units_per_em = self.font.units_per_em() as f64;
         let scale = size_px / units_per_em;
 
-        let ascent = face.ascender() as f64 * scale;
-        let descent = face.descender() as f64 * scale;
+        let ascent = self.line_metrics.ascender.to_f64() * scale;
+        let descent = self.line_metrics.descender.to_f64() * scale;
         let mut width = 0.0;
 
-        let mut prev_glyph: Option<ttf_parser::GlyphId> = None;
+        let charmap = self.font.charmap();
+        let glyph_metrics = self.font.glyph_metrics();
+        let mut prev_glyph: Option<GlyphId> = None;
         for ch in text.chars() {
-            if let Some(glyph_id) = face.glyph_index(ch) {
+            if let Some(glyph_id) = charmap.map_unicode(ch) {
                 // Kerning
                 if let Some(prev) = prev_glyph
-                    && let Some(kern) = face
-                        .tables()
-                        .kern
-                        .and_then(|k| k.subtables.into_iter().next())
-                        .and_then(|st| st.glyphs_kerning(prev, glyph_id))
+                    && let Some(kern) = self.kerning(prev, glyph_id)
                 {
                     width += kern as f64 * scale;
                 }
 
-                if let Some(adv) = face.glyph_hor_advance(glyph_id) {
-                    width += adv as f64 * scale;
-                }
+                width += glyph_metrics.h_advance(glyph_id) as f64 * scale;
                 prev_glyph = Some(glyph_id);
             }
         }
@@ -183,22 +208,19 @@ impl FontFace {
         size_px: f64,
         color: Color,
     ) {
-        let face = self.face();
-        let units_per_em = face.units_per_em() as f64;
+        let units_per_em = self.font.units_per_em() as f64;
         let scale = size_px / units_per_em;
 
+        let charmap = self.font.charmap();
+        let glyph_metrics = self.font.glyph_metrics();
         let mut pen_x = x;
-        let mut prev_glyph: Option<ttf_parser::GlyphId> = None;
+        let mut prev_glyph: Option<GlyphId> = None;
 
         for ch in text.chars() {
-            if let Some(glyph_id) = face.glyph_index(ch) {
+            if let Some(glyph_id) = charmap.map_unicode(ch) {
                 // Kerning
                 if let Some(prev) = prev_glyph
-                    && let Some(kern) = face
-                        .tables()
-                        .kern
-                        .and_then(|k| k.subtables.into_iter().next())
-                        .and_then(|st| st.glyphs_kerning(prev, glyph_id))
+                    && let Some(kern) = self.kerning(prev, glyph_id)
                 {
                     pen_x += kern as f64 * scale;
                 }
@@ -206,8 +228,8 @@ impl FontFace {
                 if let Some(glyph) = self.rasterize_glyph(ch, size_px) {
                     blit_glyph(buffer, &glyph, pen_x, y, color);
                     pen_x += glyph.advance;
-                } else if let Some(adv) = face.glyph_hor_advance(glyph_id) {
-                    pen_x += adv as f64 * scale;
+                } else {
+                    pen_x += glyph_metrics.h_advance(glyph_id) as f64 * scale;
                 }
                 prev_glyph = Some(glyph_id);
             }
@@ -312,6 +334,8 @@ struct GlyphRasterizer {
     // Current path point
     cursor_x: f64,
     cursor_y: f64,
+    contour_start_x: f64,
+    contour_start_y: f64,
 }
 
 impl GlyphRasterizer {
@@ -325,6 +349,8 @@ impl GlyphRasterizer {
             coverage: vec![0.0; (width * height) as usize],
             cursor_x: 0.0,
             cursor_y: 0.0,
+            contour_start_x: 0.0,
+            contour_start_y: 0.0,
         }
     }
 
@@ -388,10 +414,12 @@ impl GlyphRasterizer {
     }
 }
 
-impl ttf_parser::OutlineBuilder for GlyphRasterizer {
+impl PathSink for GlyphRasterizer {
     fn move_to(&mut self, x: f32, y: f32) {
         self.cursor_x = self.transform_x(x as f64);
         self.cursor_y = self.transform_y(y as f64);
+        self.contour_start_x = self.cursor_x;
+        self.contour_start_y = self.cursor_y;
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
@@ -461,7 +489,13 @@ impl ttf_parser::OutlineBuilder for GlyphRasterizer {
     }
 
     fn close(&mut self) {
-        // Close handled implicitly by the winding rule
+        // skrifa leaves out the line from a contour's last point back to its start
+        self.add_line_segment(
+            self.cursor_x,
+            self.cursor_y,
+            self.contour_start_x,
+            self.contour_start_y,
+        );
     }
 }
 
@@ -511,6 +545,17 @@ mod tests {
         // Should have non-zero coverage
         let filled = glyph.coverage.iter().filter(|&&c| c > 0).count();
         assert!(filled > 10);
+    }
+
+    #[test]
+    fn rasterizer_closes_a_contour_without_a_line_back_to_its_start() {
+        let mut rasterizer = GlyphRasterizer::new(8, 8, 0.0, 0.0, 1.0);
+        rasterizer.move_to(0.0, 0.0);
+        rasterizer.line_to(8.0, 0.0);
+        rasterizer.line_to(8.0, 8.0);
+        rasterizer.line_to(0.0, 8.0);
+        rasterizer.close();
+        assert_eq!(rasterizer.finish(), vec![255u8; 64]);
     }
 
     #[test]

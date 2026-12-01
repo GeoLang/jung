@@ -12,7 +12,7 @@ jung-mvt = { workspace = true }
 jung-style = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+skrifa = { workspace = true }
 thiserror = { workspace = true }
-ttf-parser = { workspace = true }
 
 [dev-dependencies]

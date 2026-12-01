@@ -20,6 +20,12 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-11-30: `jung-core` reads fonts with skrifa 0.50 instead of ttf-parser,
+  which RUSTSEC-2026-0192 marks unmaintained. `FontFace::from_bytes` still
+  rejects data without `head`, `hhea` and `maxp`, a units per em outside 16 to
+  16384, and a font with no glyphs. It no longer checks the `maxp` version or
+  the `head` index to location format. CFF glyphs now draw the edge from a contour's last point back to
+  its start, which was missing and left those rows unfilled.
 - 2026-11-26: `jung-mvt` encoder rounds tile coordinates to the nearest unit
   instead of truncating toward zero, and clips geometry at 2^30 - 1 tile units
   so every geometry delta fits the 2^31 - 1 the MVT spec allows. Repeated

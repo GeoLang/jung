@@ -17,7 +17,7 @@ Jung renders geospatial features with a Mapbox GL style into RGBA pixels, or int
 - **Icon/Marker Rendering**: `icon-*` properties draw from a `SpriteAtlas` passed to `Renderer::render_with_sprites`, `render` draws no icons. Built-in icon shapes (circle, square, diamond, star, triangle), alpha-composited blitting
 - **Symbol Library**: 16 built-in vector symbols (pin, flag, airport, hospital, fuel, parking, tree, mountain, shields, hazards) rendered at any resolution
 - **Labels**: `Renderer::render` draws a style's `text-field` on point and line features: TTF glyphs, priority deconfliction, text along lines. You supply the font, jung embeds none
-- **TrueType Font Rendering**: TTF/OTF parsing via ttf-parser, glyph rasterization at arbitrary sizes, kerning, grayscale coverage anti-aliasing, rotated glyphs
+- **TrueType Font Rendering**: TTF/OTF parsing via skrifa, glyph rasterization at arbitrary sizes, kerning, grayscale coverage anti-aliasing, rotated glyphs
 - **Curved Labels**: text placed along line geometries, per-character rotation, max angle rejection, repeat spacing
 
 ### Advanced Symbology
