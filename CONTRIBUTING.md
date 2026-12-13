@@ -41,7 +41,3 @@ Before submitting a PR, ensure:
 cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 ```
-
-## Code of Conduct
-
-Be respectful. We're here to build great geospatial tools together.
