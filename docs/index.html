@@ -1,269 +1,96 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Jung: Geospatial Symbology Engine</title>
-    <style>
-        :root {
-            --primary: #6B46C1;
-            --primary-light: #9F7AEA;
-            --bg: #1a1a2e;
-            --surface: #16213e;
-            --text: #e2e8f0;
-            --text-muted: #a0aec0;
-            --code-bg: #0f3460;
-        }
-
-        * { margin: 0; padding: 0; box-sizing: border-box; }
-
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            line-height: 1.6;
-        }
-
-        .hero {
-            text-align: center;
-            padding: 6rem 2rem 4rem;
-            background: linear-gradient(135deg, var(--bg) 0%, var(--surface) 100%);
-        }
-
-        .hero h1 {
-            font-size: 4rem;
-            font-weight: 800;
-            background: linear-gradient(135deg, var(--primary-light), #f093fb);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            margin-bottom: 1rem;
-        }
-
-        .hero .subtitle {
-            font-size: 1.4rem;
-            color: var(--text-muted);
-            max-width: 600px;
-            margin: 0 auto 2rem;
-        }
-
-        .badges {
-            display: flex;
-            gap: 0.5rem;
-            justify-content: center;
-            flex-wrap: wrap;
-        }
-
-        .badge {
-            display: inline-block;
-            padding: 0.3rem 0.8rem;
-            border-radius: 4px;
-            font-size: 0.85rem;
-            font-weight: 600;
-            background: var(--code-bg);
-            color: var(--primary-light);
-            border: 1px solid var(--primary);
-        }
-
-        .container {
-            max-width: 1000px;
-            margin: 0 auto;
-            padding: 2rem;
-        }
-
-        section {
-            margin: 4rem 0;
-        }
-
-        h2 {
-            font-size: 2rem;
-            margin-bottom: 1.5rem;
-            color: var(--primary-light);
-        }
-
-        .features {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-            gap: 1.5rem;
-        }
-
-        .feature-card {
-            background: var(--surface);
-            border-radius: 8px;
-            padding: 1.5rem;
-            border: 1px solid #2d3748;
-        }
-
-        .feature-card h3 {
-            font-size: 1.1rem;
-            margin-bottom: 0.5rem;
-            color: var(--text);
-        }
-
-        .feature-card p {
-            color: var(--text-muted);
-            font-size: 0.95rem;
-        }
-
-        .note {
-            background: var(--surface);
-            border: 1px solid var(--primary);
-            border-left-width: 4px;
-            border-radius: 8px;
-            padding: 1.25rem 1.5rem;
-            margin-bottom: 1.5rem;
-            color: var(--text-muted);
-            font-size: 0.95rem;
-        }
-
-        .tag {
-            display: inline-block;
-            margin-left: 0.5rem;
-            padding: 0.1rem 0.5rem;
-            border-radius: 4px;
-            font-size: 0.7rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.03em;
-            vertical-align: middle;
-            background: var(--code-bg);
-            color: var(--primary-light);
-            border: 1px solid var(--primary);
-        }
-
-        pre {
-            background: var(--code-bg);
-            border-radius: 8px;
-            padding: 1.5rem;
-            overflow-x: auto;
-            font-size: 0.9rem;
-            border: 1px solid #2d3748;
-        }
-
-        code {
-            font-family: 'JetBrains Mono', 'Fira Code', monospace;
-        }
-
-        .cta {
-            text-align: center;
-            margin: 4rem 0;
-        }
-
-        .cta a {
-            display: inline-block;
-            padding: 0.8rem 2rem;
-            background: var(--primary);
-            color: white;
-            text-decoration: none;
-            border-radius: 6px;
-            font-weight: 600;
-            margin: 0 0.5rem;
-            transition: background 0.2s;
-        }
-
-        .cta a:hover {
-            background: var(--primary-light);
-        }
-
-        .architecture {
-            background: var(--surface);
-            border-radius: 8px;
-            padding: 2rem;
-            text-align: center;
-            border: 1px solid #2d3748;
-        }
-
-        .architecture pre {
-            display: inline-block;
-            text-align: left;
-            background: transparent;
-            border: none;
-            padding: 0;
-        }
-
-        footer {
-            text-align: center;
-            padding: 2rem;
-            color: var(--text-muted);
-            border-top: 1px solid #2d3748;
-        }
-
-        footer a {
-            color: var(--primary-light);
-            text-decoration: none;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jung: Geospatial Symbology Engine</title>
+<meta name="description" content="Geospatial symbology and cartographic rendering engine written in Rust.">
+<link rel="stylesheet" href="/assets/geolang-pages.css">
 </head>
 <body>
-    <div class="hero">
-        <h1>Jung</h1>
-        <p class="subtitle">
-            Geospatial symbology and cartographic rendering engine written in Rust.
-        </p>
-        <div class="badges">
-            <span class="badge">Rust</span>
-            <span class="badge">WebAssembly</span>
-            <span class="badge">GPU (Vello/wgpu)</span>
-            <span class="badge">Mapbox GL Styles</span>
-            <span class="badge">OGC Standards</span>
-            <span class="badge">AGPL-3.0-or-later</span>
+<a class="skip-link" href="#main">Skip to content</a>
+<header class="site-header">
+    <nav class="site-nav container" aria-label="Main">
+        <a class="site-brand" href="./">Jung</a>
+        <div class="nav-links">
+            <a href="/#projects">All projects</a>
+            <a href="#features">Features</a>
+            <a href="#quickstart">Quick start</a>
+            <a class="nav-source" href="https://github.com/GeoLang/jung">GitHub</a>
+        </div>
+    </nav>
+</header>
+
+<main id="main">
+<section class="hero">
+    <div class="hero-content container">
+        <h1><span>Jung</span></h1>
+        <p class="hero-sub">Geospatial symbology and cartographic rendering engine written in Rust.</p>
+        <div class="hero-actions">
+            <a class="btn btn-accent" href="#quickstart">Quick start</a>
+            <a class="btn" href="./api/jung_core/index.html">Rust docs</a>
         </div>
     </div>
+</section>
 
-    <div class="container">
-        <section>
-            <h2>Features</h2>
-            <div class="note">
-                <p><strong>What the renderer actually draws.</strong> <code>Renderer::render</code> covers points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the <code>text-*</code> properties once you hand it a font. Every style layer draws every feature: there is no <code>source</code>, <code>type</code> or <code>filter</code> matching. Cards marked <span class="tag">library only</span> are modules with their own tests that nothing on the render path calls: you have to call them yourself.</p>
-                <p>The CLI and the WebAssembly build both read GeoJSON through <code>jung_core::geojson</code>, which covers every geometry type. A GeometryCollection becomes one feature per member. Feature properties come through, except arrays and objects, which are dropped.</p>
-            </div>
-            <div class="features">
-                <div class="feature-card">
-                    <h3>GPU Accelerated</h3>
-                    <p>Builds a Vello scene graph from styled features. Hand it to your own wgpu renderer to draw on the GPU. One face supplied by the caller draws every text layer, with no fallback, kerning, halo or collision deconfliction.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Mapbox GL Styles</h3>
-                    <p>A subset of the Mapbox GL style spec: fill, line, circle, icon and text properties, most of them data-driven, and an expression language with <code>get</code>, <code>case</code>, <code>match</code>, <code>interpolate</code>, <code>step</code>, comparison, math and string operators. Properties outside that set are ignored without an error.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>OGC Standards <span class="tag">library only</span></h3>
-                    <p>WKT/WKB serialization, Simple Features operations (envelope, area, length, centroid), SLD/SE 1.1 import and export. <code>envelope</code> and <code>polygon_centroid</code> are the exception to the library-only mark, the CLI defaults its bbox with one and <code>jung-vello</code> places polygon labels with the other. Filter predicates are a Rust enum and evaluator, not OGC Filter Encoding, whose XML is neither read nor written. SLD import matches rules as the literal <code>&lt;se:Rule</code>, so another namespace prefix yields zero rules with no error, and it never parses filters, so imported rules match every feature.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Anti-Aliasing <span class="tag">library only</span></h3>
-                    <p>Xiaolin Wu line AA, distance-based thick lines, polygon coverage, smooth circle edges. <code>antialias.rs</code> implements all of it and nothing calls it, the render path is hard-edged.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Advanced Symbology <span class="tag">library only</span></h3>
-                    <p>MIL-STD-2525 military, S-52/S-57 maritime, topographic contours/hillshade, graduated/classified, heatmaps, clustering. All of it exists as callable modules, none of it is reachable from <code>Renderer::render</code>. The MIL-STD symbols have no glyph set, every unit of one affiliation draws as the same empty frame.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Labels</h3>
-                    <p><code>Renderer::render</code> draws a style's <code>text-field</code> once you give it a font with <code>with_fonts</code>: TrueType glyphs from <code>text.rs</code>, priority deconfliction from <code>label_priority.rs</code>, and text turned along line features by <code>curved_label.rs</code>. Point and line features label, polygons do not. Without a font nothing is drawn and <code>text_layers_without_font</code> names the layers skipped.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Vector Tiles (MVT)</h3>
-                    <p>Protobuf encoder and decoder for Mapbox Vector Tiles with <code>thiserror</code> its only dependency. Geometry command parsing, zigzag decoding, attribute extraction, and <code>encode_tile</code> for writing tiles.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Esri drawingInfo</h3>
-                    <p><code>jung-esri</code> translates the <code>drawingInfo</code> an ArcGIS FeatureServer layer publishes into Mapbox GL style layers: simple, uniqueValue and classBreaks renderers, marker, line, fill and inline picture symbols, and the first label class. Anything it cannot reproduce is listed by its esri name in a loss report.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>Outputs</h3>
-                    <p>RGBA pixels and a Vello scene graph for your own wgpu renderer. The scene carries geometry, and labels too once <code>SceneBuilder::with_font</code> has a face: points and polygon centroids draw as glyph runs, lines do not. <code>Renderer</code> takes no DPI or scale factor, so a 1px line stays 1px however large the buffer.</p>
-                </div>
-                <div class="feature-card">
-                    <h3>GeoLang Ecosystem</h3>
-                    <p>Ptolemy uses <code>jung-esri</code> to translate an ArcGIS <code>drawingInfo</code> into Mapbox GL style layers. TerraVista uses <code>jung-mvt</code> to decode vector tiles. Fenestra encodes its vector tiles with <code>jung-mvt</code>, and can build a Vello scene behind an optional feature the platform deploy does not enable. ViewTopia does not import <code>jung-wasm</code>, its client styling is MapLibre and Cesium.</p>
-                </div>
-            </div>
-        </section>
+<section id="features"><div class="container">
+<h2>Features</h2>
+<div class="note">
+<p><code>Renderer::render</code> draws points, lines, and polygons with hard-edged integer rasterization. Supply a font to draw labels from Mapbox GL <code>text-*</code> properties.</p>
+<p>Layers draw every feature and ignore <code>source</code>, <code>type</code>, and <code>filter</code>. Call modules marked <span class="tag">library only</span> directly.</p>
+<p>The CLI and the WebAssembly build both read GeoJSON through <code>jung_core::geojson</code>, which covers every geometry type. A GeometryCollection becomes one feature per member. Feature properties come through, except arrays and objects, which are dropped.</p>
+</div>
+<div class="features">
+<div class="feature-card">
+<h3>GPU Accelerated</h3>
+<p>Builds a Vello scene graph from styled features. Hand it to your own wgpu renderer to draw on the GPU. One face supplied by the caller draws every text layer, with no fallback, kerning, halo or collision deconfliction.</p>
+</div>
+<div class="feature-card">
+<h3>Mapbox GL Styles</h3>
+<p>A subset of the Mapbox GL style spec: fill, line, circle, icon and text properties, most of them data-driven, and an expression language with <code>get</code>, <code>case</code>, <code>match</code>, <code>interpolate</code>, <code>step</code>, comparison, math and string operators. Properties outside that set are ignored without an error.</p>
+</div>
+<div class="feature-card">
+<h3>OGC Standards <span class="tag">library only</span></h3>
+<ul>
+<li>WKT/WKB serialization, Simple Features operations, and SLD/SE 1.1 import and export.</li>
+<li>The CLI uses <code>envelope</code> for the default bounds. <code>jung-vello</code> uses <code>polygon_centroid</code> for polygon labels.</li>
+<li>Filter predicates use a Rust evaluator. SLD import matches the literal <code>&lt;se:Rule</code> prefix and ignores filters, so imported rules match every feature. Other namespace prefixes yield zero rules.</li>
+</ul>
+</div>
+<div class="feature-card">
+<h3>Anti-Aliasing <span class="tag">library only</span></h3>
+<p>Xiaolin Wu line AA, distance-based thick lines, polygon coverage, smooth circle edges. <code>antialias.rs</code> implements all of it and nothing calls it, the render path is hard-edged.</p>
+</div>
+<div class="feature-card">
+<h3>Advanced Symbology <span class="tag">library only</span></h3>
+<p>MIL-STD-2525 military, S-52/S-57 maritime, topographic contours/hillshade, graduated/classified, heatmaps, clustering. All of it exists as callable modules, none of it is reachable from <code>Renderer::render</code>. The MIL-STD symbols have no glyph set, every unit of one affiliation draws as the same empty frame.</p>
+</div>
+<div class="feature-card">
+<h3>Labels</h3>
+<p><code>Renderer::render</code> draws a style's <code>text-field</code> once you give it a font with <code>with_fonts</code>: TrueType glyphs from <code>text.rs</code>, priority deconfliction from <code>label_priority.rs</code>, and text turned along line features by <code>curved_label.rs</code>. Point and line features label, polygons do not. Without a font nothing is drawn and <code>text_layers_without_font</code> names the layers skipped.</p>
+</div>
+<div class="feature-card">
+<h3>Vector Tiles (MVT)</h3>
+<p>Protobuf encoder and decoder for Mapbox Vector Tiles with <code>thiserror</code> its only dependency. Geometry command parsing, zigzag decoding, attribute extraction, and <code>encode_tile</code> for writing tiles.</p>
+</div>
+<div class="feature-card">
+<h3>Esri drawingInfo</h3>
+<p><code>jung-esri</code> translates the <code>drawingInfo</code> an ArcGIS FeatureServer layer publishes into Mapbox GL style layers: simple, uniqueValue and classBreaks renderers, marker, line, fill and inline picture symbols, and the first label class. Anything it cannot reproduce is listed by its esri name in a loss report.</p>
+</div>
+<div class="feature-card">
+<h3>Outputs</h3>
+<p>RGBA pixels and a Vello scene graph for your own wgpu renderer. The scene carries geometry, and labels too once <code>SceneBuilder::with_font</code> has a face: points and polygon centroids draw as glyph runs, lines do not. <code>Renderer</code> takes no DPI or scale factor, so a 1px line stays 1px however large the buffer.</p>
+</div>
+<div class="feature-card">
+<h3>GeoLang Ecosystem</h3>
+<p>Ptolemy uses <code>jung-esri</code> to translate an ArcGIS <code>drawingInfo</code> into Mapbox GL style layers. TerraVista uses <code>jung-mvt</code> to decode vector tiles. Fenestra encodes its vector tiles with <code>jung-mvt</code>, and can build a Vello scene behind an optional feature the platform deploy does not enable. ViewTopia does not import <code>jung-wasm</code>, its client styling is MapLibre and Cesium.</p>
+</div>
+</div>
+</div></section>
 
-        <section>
-            <h2>Quick Start</h2>
-            <pre><code>use jung_core::geometry::{Feature, Geometry, Point};
+<section id="quickstart"><div class="container">
+<h2>Quick Start</h2>
+<pre><code>use jung_core::geometry::{Feature, Geometry, Point};
 use jung_core::renderer::{BBox, Renderer};
 use jung_style::parse_style;
 
@@ -281,13 +108,13 @@ let features = vec![Feature {
 
 let renderer = Renderer::new(512, 512).unwrap();
 let bbox = BBox { min_x: -180.0, min_y: -90.0, max_x: 180.0, max_y: 90.0 };
-let pixels = renderer.render(&style, &features, &bbox).unwrap();</code></pre>
-        </section>
+let pixels = renderer.render(&amp;style, &amp;features, &amp;bbox).unwrap();</code></pre>
+</div></section>
 
-        <section>
-            <h2>Architecture</h2>
-            <div class="architecture">
-                <pre><code>┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
+<section><div class="container">
+<h2>Architecture</h2>
+<div class="architecture">
+<pre><code>┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
 │  jung-esri  │────▶│  jung-style │────▶│  jung-core  │────▶│  jung-cli   │
 │ (drawingInfo│     │  (parsing)  │     │ (rendering) │     │   (CLI)     │
 │  to style)  │     └─────────────┘     └─────────────┘     └─────────────┘
@@ -298,19 +125,21 @@ let pixels = renderer.render(&style, &features, &bbox).unwrap();</code></pre>
                     └─────────────┘ │ jung-wasm │ │jung-vello │
                                     │ (browser) │ │  (GPU)    │
                                     └───────────┘ └───────────┘</code></pre>
-            </div>
-        </section>
+</div>
+</div></section>
+</main>
 
-        <div class="cta">
-            <a href="https://github.com/GeoLang/jung">GitHub</a>
-            <a href="./api/jung_core/index.html">API Docs</a>
+<footer class="site-footer">
+    <div class="footer-inner container">
+        <div>
+<p>Part of the <a href="/">GeoLang</a> geospatial platform.
+        Licensed under <a href="https://github.com/GeoLang/jung/blob/master/LICENSE">AGPL-3.0-or-later</a>.</p>
+<p>© 2026 Grok Image Compression Inc. Licensed under AGPL-3.0-or-later.</p>
+        </div>
+        <div class="footer-links">
+            <a href="/#projects">All projects</a>
         </div>
     </div>
-
-    <footer>
-        <p>Part of the <a href="https://github.com/GeoLang">GeoLang</a> geospatial platform.
-        Licensed under <a href="https://github.com/GeoLang/jung/blob/master/LICENSE">AGPL-3.0-or-later</a>.</p>
-        <p>&copy; 2026 Grok Image Compression Inc. Licensed under AGPL-3.0-or-later.</p>
-    </footer>
+</footer>
 </body>
 </html>
