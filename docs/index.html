@@ -113,19 +113,18 @@ let pixels = renderer.render(&amp;style, &amp;features, &amp;bbox).unwrap();</co
 
 <section><div class="container">
 <h2>Architecture</h2>
-<div class="architecture">
-<pre><code>┌─────────────┐     ┌─────────────┐     ┌─────────────┐     ┌─────────────┐
-│  jung-esri  │────▶│  jung-style │────▶│  jung-core  │────▶│  jung-cli   │
-│ (drawingInfo│     │  (parsing)  │     │ (rendering) │     │   (CLI)     │
-│  to style)  │     └─────────────┘     └─────────────┘     └─────────────┘
-└─────────────┘                          ▲      │
-                    ┌─────────────┐      │ ┌────┴────┐
-                    │  jung-mvt   │──────┘ ▼         ▼
-                    │  (tiles)    │ ┌───────────┐ ┌───────────┐
-                    └─────────────┘ │ jung-wasm │ │jung-vello │
-                                    │ (browser) │ │  (GPU)    │
-                                    └───────────┘ └───────────┘</code></pre>
-</div>
+<pre class="text-diagram" tabindex="0" role="region" aria-label="Jung architecture diagram"><code>+----------------+    +---------------+  +-----------------+    +-------------+
+|   jung-esri    |    |   jung-style  |  |    jung-core    |    |   jung-cli  |
+|  drawingInfo   +---&gt;+ Style parsing +-&gt;+    Rendering    +---&gt;+     CLI     |
+|    to style    |    |               |  |                 |    |             |
++----------------+    +---------------+  +--+---------+----+    +-------------+
+                                            ^         |
+                                            |    +----+--------------+
+                          +-----------------+    v                   v
+                   +------+--------+   +---------+-----+     +-------+-------+
+                   |    jung-mvt   |   |   jung-wasm   |     |   jung-vello  |
+                   |  Vector tiles |   |    Browser    |     |      GPU      |
+                   +---------------+   +---------------+     +---------------+</code></pre>
 </div></section>
 </main>
 
