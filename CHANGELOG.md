@@ -95,6 +95,12 @@ All notable changes to this project will be documented in this file.
   `jung-vello` reads `{property}` tokens and the Mapbox defaults the same way
   the CPU renderer does.
 
+### Fixed
+
+- 2026-12-17: `ogc::polygon_centroid`, where `jung-vello` centres polygon
+  labels, was metres to hundreds of metres off for a 10 m building in lon/lat or
+  Web Mercator, so its label was drawn beside it.
+
 ### Removed
 
 - `jung-core`: the bitmap font path. `label.rs` (the old `LabelEngine`, no

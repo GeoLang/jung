@@ -279,14 +279,18 @@ pub fn polygon_centroid(exterior: &[Point]) -> Point {
     if n == 0 {
         return Point { x: 0.0, y: 0.0 };
     }
+    // products of lon/lat degrees round by more than a small building's area, so measure from its first vertex
+    let origin = exterior[0];
     let mut cx = 0.0;
     let mut cy = 0.0;
     let mut a = 0.0;
     for i in 0..n {
         let j = (i + 1) % n;
-        let cross = exterior[i].x * exterior[j].y - exterior[j].x * exterior[i].y;
-        cx += (exterior[i].x + exterior[j].x) * cross;
-        cy += (exterior[i].y + exterior[j].y) * cross;
+        let (xi, yi) = (exterior[i].x - origin.x, exterior[i].y - origin.y);
+        let (xj, yj) = (exterior[j].x - origin.x, exterior[j].y - origin.y);
+        let cross = xi * yj - xj * yi;
+        cx += (xi + xj) * cross;
+        cy += (yi + yj) * cross;
         a += cross;
     }
     a /= 2.0;
@@ -294,8 +298,8 @@ pub fn polygon_centroid(exterior: &[Point]) -> Point {
         return Point { x: 0.0, y: 0.0 };
     }
     Point {
-        x: cx / (6.0 * a),
-        y: cy / (6.0 * a),
+        x: origin.x + cx / (6.0 * a),
+        y: origin.y + cy / (6.0 * a),
     }
 }
 
@@ -881,6 +885,22 @@ mod tests {
         let c = centroid(&geom);
         assert!((c.x - 5.0).abs() < 0.001);
         assert!((c.y - 5.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn centroid_of_a_ten_meter_building_in_lon_lat() {
+        let building = [
+            (-74.006, 40.7128),
+            (-74.005897365, 40.712845219),
+            (-74.005956621, 40.712923539),
+            (-74.006059256, 40.712878321),
+            (-74.006, 40.7128),
+        ]
+        .map(|(x, y)| Point { x, y });
+        let c = polygon_centroid(&building);
+        // the same formula in exact rational arithmetic
+        assert!((c.x + 74.0059783105546).abs() < 1e-12, "{c:?}");
+        assert!((c.y - 40.71286176967783).abs() < 1e-12, "{c:?}");
     }
 
     #[test]
