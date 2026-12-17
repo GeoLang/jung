@@ -176,8 +176,8 @@ fn huge_class_break_list_is_translated_whole() {
     });
     let out = translate(&drawing_info, &source(), Geometry::Line);
     let width = out.layers[0]["paint"]["line-width"].as_array().unwrap();
-    // step, input, default, 2000 threshold and output pairs
-    assert_eq!(width.len(), 3 + 2000 * 2);
+    // case, 2000 condition and output pairs, default
+    assert_eq!(width.len(), 1 + 2000 * 2 + 1);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn descending_class_breaks_are_refused() {
 }
 
 #[test]
-fn class_breaks_without_a_minimum_use_the_first_class_as_fallback() {
+fn the_first_class_is_open_below_without_a_minimum() {
     let drawing_info = json!({
         "renderer": {
             "type": "classBreaks",
@@ -217,7 +217,18 @@ fn class_breaks_without_a_minimum_use_the_first_class_as_fallback() {
     let out = translate(&drawing_info, &source(), Geometry::Line);
     assert_eq!(
         out.layers[0]["paint"]["line-color"],
-        json!(["step", ["get", "V"], "rgba(1,1,1,1)", 10.0, "rgba(2,2,2,1)"])
+        json!([
+            "case",
+            ["all", ["<=", ["get", "V"], 10.0]],
+            "rgba(1,1,1,1)",
+            [
+                "all",
+                [">=", ["get", "V"], 10.0],
+                ["<=", ["get", "V"], 20.0]
+            ],
+            "rgba(2,2,2,1)",
+            "rgba(0,0,0,0)"
+        ])
     );
     assert!(out.losses.iter().any(|l| l.path == "renderer.minValue"));
 }

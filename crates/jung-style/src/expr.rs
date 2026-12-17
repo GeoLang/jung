@@ -38,6 +38,7 @@ impl ExprValue {
     pub fn as_color(&self) -> Option<Color> {
         match self {
             ExprValue::Color(c) => Some(*c),
+            ExprValue::String(s) => crate::parse_css_color_pub(s),
             _ => None,
         }
     }
@@ -437,16 +438,9 @@ pub fn evaluate(expr: &Expression, ctx: &EvalContext) -> ExprValue {
         }
         Expression::ToString(e) => ExprValue::String(value_to_string(&evaluate(e, ctx))),
         Expression::ToBoolean(e) => ExprValue::Boolean(evaluate(e, ctx).is_truthy()),
-        Expression::ToColor(e) => {
-            let val = evaluate(e, ctx);
-            match val {
-                ExprValue::Color(_) => val,
-                ExprValue::String(ref s) => crate::parse_css_color_pub(s)
-                    .map(ExprValue::Color)
-                    .unwrap_or(ExprValue::Null),
-                _ => ExprValue::Null,
-            }
-        }
+        Expression::ToColor(e) => evaluate(e, ctx)
+            .as_color()
+            .map_or(ExprValue::Null, ExprValue::Color),
     }
 }
 
@@ -492,8 +486,11 @@ fn interpolate_stops(
     // Find the two stops to interpolate between
     for i in 0..stops.len() - 1 {
         if input >= stops[i].0 && input < stops[i + 1].0 {
-            let t = (input - stops[i].0) / (stops[i + 1].0 - stops[i].0);
-            let t = apply_interpolation(interpolation, t);
+            let t = apply_interpolation(
+                interpolation,
+                input - stops[i].0,
+                stops[i + 1].0 - stops[i].0,
+            );
 
             let v0 = evaluate(&stops[i].1, ctx);
             let v1 = evaluate(&stops[i + 1].1, ctx);
@@ -505,14 +502,15 @@ fn interpolate_stops(
     ExprValue::Null
 }
 
-fn apply_interpolation(interpolation: &Interpolation, t: f64) -> f64 {
+fn apply_interpolation(interpolation: &Interpolation, progress: f64, stop_distance: f64) -> f64 {
+    let t = progress / stop_distance;
     match interpolation {
         Interpolation::Linear => t,
         Interpolation::Exponential(base) => {
             if (*base - 1.0).abs() < 1e-6 {
                 t
             } else {
-                (base.powf(t) - 1.0) / (base - 1.0)
+                (base.powf(progress) - 1.0) / (base.powf(stop_distance) - 1.0)
             }
         }
         Interpolation::CubicBezier(x1, y1, x2, y2) => cubic_bezier_at(t, *x1, *y1, *x2, *y2),
@@ -520,19 +518,19 @@ fn apply_interpolation(interpolation: &Interpolation, t: f64) -> f64 {
 }
 
 fn interpolate_values(a: &ExprValue, b: &ExprValue, t: f64) -> ExprValue {
-    match (a, b) {
-        (ExprValue::Number(a), ExprValue::Number(b)) => ExprValue::Number(a + (b - a) * t),
-        (ExprValue::Color(a), ExprValue::Color(b)) => ExprValue::Color(Color::rgba(
+    if let (Some(a), Some(b)) = (a.as_number(), b.as_number()) {
+        return ExprValue::Number(a + (b - a) * t);
+    }
+    if let (Some(a), Some(b)) = (a.as_color(), b.as_color()) {
+        return ExprValue::Color(Color::rgba(
             lerp_u8(a.r, b.r, t),
             lerp_u8(a.g, b.g, t),
             lerp_u8(a.b, b.b, t),
             lerp_u8(a.a, b.a, t),
-        )),
-        _ => {
-            // Can't interpolate — return first value
-            a.clone()
-        }
+        ));
     }
+    // Can't interpolate — return first value
+    a.clone()
 }
 
 fn lerp_u8(a: u8, b: u8, t: f64) -> u8 {
@@ -599,14 +597,7 @@ pub fn parse_expression(value: &Value) -> Option<Expression> {
         Value::Null => Some(Expression::Literal(ExprValue::Null)),
         Value::Bool(b) => Some(Expression::Literal(ExprValue::Boolean(*b))),
         Value::Number(n) => Some(Expression::Literal(ExprValue::Number(n.as_f64()?))),
-        Value::String(s) => {
-            // Try as color first, else string literal
-            if let Some(color) = crate::parse_css_color_pub(s) {
-                Some(Expression::Literal(ExprValue::Color(color)))
-            } else {
-                Some(Expression::Literal(ExprValue::String(s.clone())))
-            }
-        }
+        Value::String(s) => Some(Expression::Literal(ExprValue::String(s.clone()))),
         Value::Array(arr) => parse_array_expression(arr),
         Value::Object(_) => None,
     }
@@ -904,6 +895,7 @@ fn json_to_expr_value(value: &Value) -> Option<ExprValue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn json_members_become_property_values() {
@@ -1094,8 +1086,8 @@ mod tests {
         let expr = parse_expression(&json).unwrap();
         let ctx = make_ctx(&[("type", PropertyValue::String("commercial".into()))], 0.0);
         assert_eq!(
-            evaluate(&expr, &ctx),
-            ExprValue::Color(Color::rgb(0, 0, 255))
+            evaluate(&expr, &ctx).as_color(),
+            Some(Color::rgb(0, 0, 255))
         );
     }
 
@@ -1106,6 +1098,68 @@ mod tests {
         let expr = parse_expression(&json).unwrap();
         let ctx = make_ctx(&[("pop", PropertyValue::Number(3000.0))], 0.0);
         assert_eq!(evaluate(&expr, &ctx), ExprValue::Number(2.0));
+    }
+
+    fn evaluate_json(expression: Value, ctx: &EvalContext) -> ExprValue {
+        evaluate(&parse_expression(&expression).unwrap(), ctx)
+    }
+
+    #[test]
+    fn a_string_that_is_a_color_name_stays_a_string() {
+        let ctx = make_ctx(&[("class", PropertyValue::String("red".into()))], 0.0);
+        assert_eq!(
+            evaluate_json(json!(["==", ["get", "class"], "red"]), &ctx),
+            ExprValue::Boolean(true)
+        );
+        assert_eq!(
+            evaluate_json(json!(["concat", "white", " ", ["get", "class"]]), &ctx),
+            ExprValue::String("white red".into())
+        );
+    }
+
+    #[test]
+    fn strings_become_colors_where_a_color_is_resolved() {
+        let ctx = make_ctx(&[("color", PropertyValue::String("#ff0000".into()))], 5.0);
+        let resolve = |expression: Value| {
+            StyleValue::<Color>::Expression(parse_expression(&expression).unwrap()).resolve(&ctx)
+        };
+        assert_eq!(
+            resolve(json!(["get", "color"])),
+            Some(Color::rgb(255, 0, 0))
+        );
+        assert_eq!(
+            resolve(json!([
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                0,
+                "black",
+                10,
+                "#fff"
+            ])),
+            Some(Color::rgb(128, 128, 128))
+        );
+        assert_eq!(resolve(json!(["get", "missing"])), None);
+    }
+
+    #[test]
+    fn exponential_interpolation_uses_the_distance_in_input_units() {
+        let expression = json!(["interpolate", ["exponential", 2], ["zoom"], 5, 0, 15, 1]);
+        // (2^5 - 1) / (2^10 - 1)
+        let at_zoom_10 = evaluate_json(expression, &make_ctx(&[], 10.0))
+            .as_number()
+            .unwrap();
+        assert!((at_zoom_10 - 31.0 / 1023.0).abs() < 1e-12, "{at_zoom_10}");
+
+        let expression = json!(["interpolate", ["exponential", 0.5], ["zoom"], 5, 10, 8, 20]);
+        // 10 + 10 * (0.5^1 - 1) / (0.5^3 - 1)
+        let at_zoom_6 = evaluate_json(expression, &make_ctx(&[], 6.0))
+            .as_number()
+            .unwrap();
+        assert!(
+            (at_zoom_6 - (10.0 + 40.0 / 7.0)).abs() < 1e-12,
+            "{at_zoom_6}"
+        );
     }
 
     #[test]

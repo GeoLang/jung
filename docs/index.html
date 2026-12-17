@@ -52,9 +52,9 @@
 <div class="feature-card">
 <h3>OGC Standards <span class="tag">library only</span></h3>
 <ul>
-<li>WKT/WKB serialization, Simple Features operations, and SLD/SE 1.1 import and export.</li>
+<li>WKT and WKB serialization, WKB parsing, and Simple Features operations.</li>
 <li>The CLI uses <code>envelope</code> for the default bounds. <code>jung-vello</code> uses <code>polygon_centroid</code> for polygon labels.</li>
-<li>Filter predicates use a Rust evaluator. SLD import matches the literal <code>&lt;se:Rule</code> prefix and ignores filters, so imported rules match every feature. Other namespace prefixes yield zero rules.</li>
+<li>Filter predicates use a Rust evaluator.</li>
 </ul>
 </div>
 <div class="feature-card">

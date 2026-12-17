@@ -16,40 +16,6 @@ use std::collections::HashMap;
 // Well-Known Text (WKT) - OGC 06-103r4
 // =============================================================================
 
-/// Parse a WKT geometry string into a Geometry.
-pub fn parse_wkt(wkt: &str) -> Result<Geometry, WktError> {
-    let wkt = wkt.trim();
-    if let Some(rest) = wkt.strip_prefix("POINT") {
-        let coords = parse_coord_single(rest.trim())?;
-        Ok(Geometry::Point(coords))
-    } else if let Some(rest) = wkt.strip_prefix("MULTIPOINT") {
-        let points = parse_multi_coords(rest.trim())?;
-        let points: Vec<Point> = points.into_iter().map(|v| v[0]).collect();
-        Ok(Geometry::MultiPoint(points))
-    } else if let Some(rest) = wkt.strip_prefix("LINESTRING") {
-        let coords = parse_coord_list(rest.trim())?;
-        Ok(Geometry::LineString(coords))
-    } else if let Some(rest) = wkt.strip_prefix("MULTILINESTRING") {
-        let lines = parse_multi_coords(rest.trim())?;
-        Ok(Geometry::MultiLineString(lines))
-    } else if let Some(rest) = wkt.strip_prefix("POLYGON") {
-        let rings = parse_multi_coords(rest.trim())?;
-        if rings.is_empty() {
-            return Err(WktError::InvalidGeometry("empty polygon".to_string()));
-        }
-        let exterior = rings[0].clone();
-        let holes = rings[1..].to_vec();
-        Ok(Geometry::Polygon { exterior, holes })
-    } else if let Some(rest) = wkt.strip_prefix("MULTIPOLYGON") {
-        let polys = parse_multipolygon(rest.trim())?;
-        Ok(Geometry::MultiPolygon(polys))
-    } else {
-        Err(WktError::UnsupportedType(
-            wkt.split_whitespace().next().unwrap_or("").to_string(),
-        ))
-    }
-}
-
 /// Serialize a Geometry to WKT format.
 pub fn to_wkt(geom: &Geometry) -> String {
     match geom {
@@ -312,126 +278,6 @@ fn coords_to_string(pts: &[Point]) -> String {
         .map(|p| format!("{} {}", p.x, p.y))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn parse_coord_single(s: &str) -> Result<Point, WktError> {
-    let s = s
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .trim();
-    let parts: Vec<&str> = s.split_whitespace().collect();
-    if parts.len() < 2 {
-        return Err(WktError::InvalidCoordinates);
-    }
-    let x = parts[0]
-        .parse::<f64>()
-        .map_err(|_| WktError::InvalidCoordinates)?;
-    let y = parts[1]
-        .parse::<f64>()
-        .map_err(|_| WktError::InvalidCoordinates)?;
-    Ok(Point { x, y })
-}
-
-fn parse_coord_list(s: &str) -> Result<Vec<Point>, WktError> {
-    let s = s
-        .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')')
-        .trim();
-    let mut points = Vec::new();
-    for part in s.split(',') {
-        let part = part.trim();
-        let nums: Vec<&str> = part.split_whitespace().collect();
-        if nums.len() < 2 {
-            return Err(WktError::InvalidCoordinates);
-        }
-        let x = nums[0]
-            .parse::<f64>()
-            .map_err(|_| WktError::InvalidCoordinates)?;
-        let y = nums[1]
-            .parse::<f64>()
-            .map_err(|_| WktError::InvalidCoordinates)?;
-        points.push(Point { x, y });
-    }
-    Ok(points)
-}
-
-fn parse_multi_coords(s: &str) -> Result<Vec<Vec<Point>>, WktError> {
-    let s = s.trim();
-    // Strip exactly one outer paren pair
-    let s = if s.starts_with('(') && s.ends_with(')') {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    };
-    let mut result = Vec::new();
-    let mut depth = 0;
-    let mut current = String::new();
-
-    for ch in s.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                if depth > 1 {
-                    current.push(ch);
-                }
-            }
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    let pts = parse_coord_list(&current)?;
-                    result.push(pts);
-                    current.clear();
-                } else {
-                    current.push(ch);
-                }
-            }
-            ',' if depth == 0 => {}
-            _ => current.push(ch),
-        }
-    }
-
-    // Handle case without inner parens (e.g., single ring)
-    if result.is_empty() && !current.trim().is_empty() {
-        result.push(parse_coord_list(&current)?);
-    }
-
-    Ok(result)
-}
-
-fn parse_multipolygon(s: &str) -> Result<Vec<PolygonGeom>, WktError> {
-    let s = s.trim().trim_start_matches('(').trim_end_matches(')');
-    let mut polys = Vec::new();
-    let mut depth = 0;
-    let mut current = String::new();
-
-    for ch in s.chars() {
-        match ch {
-            '(' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' => {
-                depth -= 1;
-                current.push(ch);
-                if depth == 0 {
-                    let rings = parse_multi_coords(&current)?;
-                    if !rings.is_empty() {
-                        polys.push(PolygonGeom {
-                            exterior: rings[0].clone(),
-                            holes: rings[1..].to_vec(),
-                        });
-                    }
-                    current.clear();
-                }
-            }
-            ',' if depth == 0 => {}
-            _ => current.push(ch),
-        }
-    }
-
-    Ok(polys)
 }
 
 fn ring_area(ring: &[Point]) -> f64 {
@@ -742,7 +588,6 @@ fn write_ring(buf: &mut Vec<u8>, ring: &[Point]) {
 // Error types
 // =============================================================================
 
-/// WKT parsing error.
 #[derive(Debug, thiserror::Error)]
 pub enum WktError {
     #[error("unsupported geometry type: {0}")]
@@ -769,33 +614,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wkt_point_roundtrip() {
-        let geom = parse_wkt("POINT (1.5 2.5)").unwrap();
-        assert_eq!(geom, Geometry::Point(Point { x: 1.5, y: 2.5 }));
-        assert_eq!(to_wkt(&geom), "POINT (1.5 2.5)");
-    }
-
-    #[test]
-    fn wkt_linestring_roundtrip() {
-        let geom = parse_wkt("LINESTRING (0 0, 1 1, 2 0)").unwrap();
-        match &geom {
-            Geometry::LineString(pts) => assert_eq!(pts.len(), 3),
-            _ => panic!("expected LineString"),
-        }
-        let wkt = to_wkt(&geom);
-        assert!(wkt.starts_with("LINESTRING"));
-    }
-
-    #[test]
-    fn wkt_polygon() {
-        let geom = parse_wkt("POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))").unwrap();
-        match &geom {
-            Geometry::Polygon { exterior, holes } => {
-                assert_eq!(exterior.len(), 5);
-                assert!(holes.is_empty());
-            }
-            _ => panic!("expected Polygon"),
-        }
+    fn wkt_of_a_point_and_a_multipolygon() {
+        let ring = |corners: [(f64, f64); 4]| corners.map(|(x, y)| Point { x, y }).to_vec();
+        assert_eq!(
+            to_wkt(&Geometry::Point(Point { x: 1.5, y: 2.5 })),
+            "POINT (1.5 2.5)"
+        );
+        let polygons = Geometry::MultiPolygon(vec![
+            PolygonGeom {
+                exterior: ring([(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (0.0, 0.0)]),
+                holes: vec![ring([(1.0, 1.0), (2.0, 1.0), (1.0, 2.0), (1.0, 1.0)])],
+            },
+            PolygonGeom {
+                exterior: ring([(10.0, 0.0), (11.0, 0.0), (10.0, 1.0), (10.0, 0.0)]),
+                holes: vec![],
+            },
+        ]);
+        assert_eq!(
+            to_wkt(&polygons),
+            "MULTIPOLYGON (((0 0, 9 0, 0 9, 0 0), (1 1, 2 1, 1 2, 1 1)), \
+             ((10 0, 11 0, 10 1, 10 0)))"
+        );
     }
 
     #[test]

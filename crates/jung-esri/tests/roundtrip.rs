@@ -127,7 +127,15 @@ fn class_breaks_width_evaluates_per_feature() {
     let style = parse_style(&style_of(&out)).unwrap();
     let width = style.layers[0].stroke_width.clone().unwrap();
 
-    for (aadt, expected) in [(-1.0, 0.67), (0.0, 1.33), (2500.0, 2.67), (99000.0, 5.33)] {
+    for (aadt, expected) in [
+        (-1.0, 0.67),
+        (0.0, 1.33),
+        (1000.0, 1.33),
+        (1000.5, 2.67),
+        (5000.0, 2.67),
+        (25000.0, 5.33),
+        (99000.0, 0.67),
+    ] {
         let feature = props(&[("AADT", PropertyValue::Number(aadt))]);
         assert_eq!(
             width.resolve(&ctx(&feature, "LineString")),

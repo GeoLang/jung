@@ -69,7 +69,7 @@ fn unique_value_renderer_matches_field1() {
 }
 
 #[test]
-fn class_breaks_renderer_steps_the_field() {
+fn class_breaks_renderer_has_a_case_per_class() {
     let out = translate(&fixtures::class_breaks_line(), &source(), Geometry::Line);
     assert_eq!(
         out.layers,
@@ -79,21 +79,23 @@ fn class_breaks_renderer_steps_the_field() {
             "source": "ptolemy",
             "source-layer": "wells",
             "paint": {
-                "line-color": ["step", ["get", "AADT"],
-                    "rgba(190,190,190,1)",
-                    0.0, "rgba(255,235,175,1)",
-                    1000.0, "rgba(255,170,0,1)",
-                    5000.0, "rgba(230,0,0,1)"],
-                "line-width": ["step", ["get", "AADT"], 0.67, 0.0, 1.33, 1000.0, 2.67, 5000.0, 5.33]
+                "line-color": ["case",
+                    ["all", [">=", ["get", "AADT"], 0.0], ["<=", ["get", "AADT"], 1000.0]],
+                    "rgba(255,235,175,1)",
+                    ["all", [">=", ["get", "AADT"], 1000.0], ["<=", ["get", "AADT"], 5000.0]],
+                    "rgba(255,170,0,1)",
+                    ["all", [">=", ["get", "AADT"], 5000.0], ["<=", ["get", "AADT"], 25000.0]],
+                    "rgba(230,0,0,1)",
+                    "rgba(190,190,190,1)"],
+                "line-width": ["case",
+                    ["all", [">=", ["get", "AADT"], 0.0], ["<=", ["get", "AADT"], 1000.0]], 1.33,
+                    ["all", [">=", ["get", "AADT"], 1000.0], ["<=", ["get", "AADT"], 5000.0]], 2.67,
+                    ["all", [">=", ["get", "AADT"], 5000.0], ["<=", ["get", "AADT"], 25000.0]], 5.33,
+                    0.67]
             }
         })]
     );
-    // a step has no upper bound, so the top class keeps painting above its max
-    assert_eq!(out.losses.len(), 1);
-    assert_eq!(
-        out.losses[0].path,
-        "renderer.classBreakInfos[2].classMaxValue: 25000"
-    );
+    assert_eq!(out.losses, vec![]);
 }
 
 #[test]
@@ -354,7 +356,7 @@ fn malformed_image_data_reaches_the_consumer_verbatim() {
 }
 
 #[test]
-fn class_breaks_step_over_image_names() {
+fn class_breaks_pick_image_names() {
     let drawing_info = json!({
         "renderer": {
             "type": "classBreaks",
@@ -371,13 +373,16 @@ fn class_breaks_step_over_image_names() {
     assert_eq!(
         out.layers[0]["layout"]["icon-image"],
         json!([
-            "step",
-            ["get", "DEPTH"],
-            "",
-            0.0,
+            "case",
+            [
+                "all",
+                [">=", ["get", "DEPTH"], 0.0],
+                ["<=", ["get", "DEPTH"], 100.0]
+            ],
             "wells-image-0",
-            100.0,
-            "wells-image-1"
+            ["all", [">=", ["get", "DEPTH"], 100.0]],
+            "wells-image-1",
+            ""
         ])
     );
     // one image per class, each at its own registered size

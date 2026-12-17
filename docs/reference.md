@@ -42,11 +42,10 @@ Jung renders geospatial features with a Mapbox GL style into RGBA pixels, or int
 - **Coordinate mapping**: linear bbox-to-pixel mapping, no map projection
 
 ### OGC Standards
-- **Well-Known Text (WKT)**: parse and serialize all geometry types
+- **Well-Known Text (WKT)**: serialize all geometry types, with no parser
 - **Well-Known Binary (WKB)**: binary geometry serialization (little-endian)
 - **Filter predicates**: property comparisons, LIKE patterns, logical operators (AND/OR/NOT), BBox spatial filter, as a Rust enum and evaluator. This is not OGC Filter Encoding: the XML grammar is neither read nor written
 - **Simple Features**: envelope, area, length, centroid operations
-- **SLD/SE 1.1**: parse Styled Layer Descriptor XML into jung rules and export jung styles back to SLD. Two limits on import: rules are matched as the literal `<se:Rule`, so a document using any other namespace prefix yields zero rules with no error, and filters are not parsed at all, so every imported rule matches every feature
 
 ### Output Formats
 - **Raster (RGBA pixels)**: direct pixel buffer output for tile generation
@@ -64,7 +63,7 @@ Features carry their properties, so `{property}` label tokens and data-driven ex
 
 ### Expression Engine
 - **Mapbox GL expressions**: the operators listed under [Expression Operators](#expression-operators), a subset of the Mapbox GL expression language
-- **Custom Functions**: a standalone user-defined function registry with built-ins: `clamp`, `lerp`, `pow`, `sqrt`, `log`, `log10`, `len`, `contains`, `if_null`. It is not wired into style parsing: no style expression can call a registered function, and `evaluate_with_functions` discards the registry it is given. Call the registry directly from your own code
+- **Custom Functions**: a standalone user-defined function registry with built-ins: `clamp`, `lerp`, `pow`, `sqrt`, `log`, `log10`, `len`, `contains`, `if_null`. It is not wired into style parsing: no style expression can call a registered function. Call the registry directly from your own code
 - **`StyleValue<T>`**: an expression or a literal, for every property marked data-driven under [Style Properties](#style-properties)
 
 ## Architecture
@@ -119,7 +118,6 @@ jung-core/
 ├── maritime.rs         S-52/S-57 nautical chart symbology
 ├── topographic.rs      Contours, hillshade, hypsometric tinting
 ├── ogc.rs              OGC WKT/WKB, filter predicates, Simple Features ops
-├── sld.rs              SLD/SE 1.1 XML import and export
 ├── rules.rs            Rule-based cascading style engine
 ├── tiling.rs           XYZ slippy-map tile addressing and per-tile filtering
 │                       (no clipping: a feature is kept only if one of its
@@ -423,6 +421,8 @@ Labels need a font: `Renderer::with_fonts`, since jung embeds none. Without one,
 - Named: `red`, `green`, `blue`, `white`, `black`, `yellow`, `cyan`, `magenta`, `transparent`
 - Function: `rgb(r, g, b)`, `rgba(r, g, b, a)`
 
+A string in an expression stays a string, so `["==", ["get", "class"], "red"]` compares text. It is read as a color where a color property takes the result, so `["get", "color"]` works with a property holding `"#ff0000"`.
+
 ## Building
 
 ```bash
@@ -448,7 +448,7 @@ Jung is a library, not a compose service.
 - **[Fenestra](https://github.com/GeoLang/fenestra)** encodes its OGC API vector tiles with `jung-mvt` from jung `master`. It can also build a Vello scene behind its optional `vello` feature, pinned to jung `v0.1.0`. The platform deploy does not enable that feature.
 - **[ViewTopia](https://github.com/GeoLang/viewtopia)** does not import `jung-wasm`. Client styling is MapLibre / Cesium.
 
-`Renderer` draws points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the `text-*` properties when the caller supplies a font. The label path uses `text.rs`, `label_priority.rs` and `curved_label.rs`. The other `jung-core` modules (anti-aliasing, symbols, MIL-STD, maritime, topographic, heatmap, clustering, classification, temporal, extrusion, tiling, rules, layout, SLD) are library code with their own tests that nothing on the default render path calls. Two `ogc` functions are called from outside: `jung-cli` computes its default bbox with `envelope`, and `jung-vello` places polygon labels with `polygon_centroid`.
+`Renderer` draws points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the `text-*` properties when the caller supplies a font. The label path uses `text.rs`, `label_priority.rs` and `curved_label.rs`. The other `jung-core` modules (anti-aliasing, symbols, MIL-STD, maritime, topographic, heatmap, clustering, classification, temporal, extrusion, tiling, rules, layout) are library code with their own tests that nothing on the default render path calls. Two `ogc` functions are called from outside: `jung-cli` computes its default bbox with `envelope`, and `jung-vello` places polygon labels with `polygon_centroid`.
 
 ## License
 

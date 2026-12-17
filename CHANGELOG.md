@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- 2026-12-17: style expressions keep text as text. `["==", ["get", "class"],
+  "red"]` was never true and `concat` wrote `white` as
+  `rgba(255,255,255,255)`. A color property now accepts a string a feature
+  holds, so `["get", "color"]` draws where polygons disappeared.
+- 2026-12-17: `["exponential", base]` uses the distance in input units, as
+  Mapbox does. With base 2 from zoom 5 to 15, zoom 10 was 41% of the way in
+  place of 3%.
+- 2026-12-17: `jung-esri` puts a value equal to `classMaxValue` in that class,
+  where it took the next class's symbol, and draws values outside every class
+  with `defaultSymbol`. Class breaks come out as `case` in place of `step`.
+
+### Removed
+
+- 2026-12-17: `jung_core::sld`, `jung_core::ogc::parse_wkt` and
+  `jung_style::functions::evaluate_with_functions`. Nothing called them. The SLD
+  reader ignored filters, `parse_wkt` gave no polygons for a `MULTIPOLYGON`, and
+  the function registry was never used. Fenestra has an SLD reader.
+
 ### Added
 
 - 2026-11-27: `jung-core` reads gdaldem colour files and colours values with

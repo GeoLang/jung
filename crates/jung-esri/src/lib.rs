@@ -17,7 +17,7 @@
 //! ## Scope
 //!
 //! Renderers: `simple`, `uniqueValue` (match on the joined field values) and
-//! `classBreaks` (step over the class field). Symbols: `esriSMS`, `esriSLS`, `esriSFS`,
+//! `classBreaks` (a case per class over the class field). Symbols: `esriSMS`, `esriSLS`, `esriSFS`,
 //! and `esriPMS`/`esriPFS` when they carry the image inline as `imageData` plus a
 //! `contentType`. Labels: the first `labelingInfo` class, with `labelExpression` in the
 //! plain `[field]` form. Everything else is refused by its esri name into
@@ -35,9 +35,9 @@
 //! `fieldDelimiter`, which is how esri stores the joined `value` strings. Match inputs
 //! are wrapped in `to-string` so numeric fields still compare against those strings.
 //!
-//! A `classBreaks` renderer becomes one `step` per paint property. A step has no upper
-//! bound, so features above the last class keep the last class symbol instead of falling
-//! back to `defaultSymbol`.
+//! A `classBreaks` renderer becomes one `case` per paint property. A value equal to
+//! `classMaxValue` is in that class, and a value outside every class is drawn with
+//! `defaultSymbol`.
 //!
 //! An `esriSFSNull` fill emits only the outline, which is what esri draws, so it is not
 //! reported as a loss. An `esriSLSNull` line emits no layer at all and is reported.
@@ -211,8 +211,30 @@ fn opacity(drawing_info: &Value, losses: &mut Vec<Loss>) -> Option<f64> {
 enum Keys {
     /// one branch per uniqueValue, matched on the joined field values
     Match { input: Value, values: Vec<String> },
-    /// one branch per class break, stepped over the class field
-    Step { input: Value, thresholds: Vec<f64> },
+    /// one branch per class break, the first class holding the value wins
+    Range {
+        input: Value,
+        classes: Vec<ClassRange>,
+    },
+}
+
+/// both bounds are part of the class
+struct ClassRange {
+    lower: Option<f64>,
+    upper: Option<f64>,
+}
+
+impl ClassRange {
+    fn condition(&self, input: &Value) -> Value {
+        let mut tests = vec![json!("all")];
+        if let Some(lower) = self.lower {
+            tests.push(json!([">=", input, lower]));
+        }
+        if let Some(upper) = self.upper {
+            tests.push(json!(["<=", input, upper]));
+        }
+        Value::Array(tests)
+    }
 }
 
 /// a renderer flattened into branches plus a fallback
@@ -259,12 +281,13 @@ impl Branched {
                 arr.push(fallback);
                 Value::Array(arr)
             }
-            Keys::Step { input, thresholds } => {
-                let mut arr = vec![json!("step"), input.clone(), fallback];
-                for (threshold, out) in thresholds.iter().zip(outs) {
-                    arr.push(json!(threshold));
+            Keys::Range { input, classes } => {
+                let mut arr = vec![json!("case")];
+                for (class, out) in classes.iter().zip(outs) {
+                    arr.push(class.condition(input));
                     arr.push(out);
                 }
+                arr.push(fallback);
                 Value::Array(arr)
             }
         }
@@ -445,7 +468,7 @@ fn class_breaks(renderer: &Value, geometry: Geometry, losses: &mut Vec<Loss>) ->
         loss(
             losses,
             "renderer.normalizationType",
-            "normalized class breaks are not translated, raw field values are stepped",
+            "normalized class breaks are not translated, raw field values are classed",
         );
     }
     let Some(Value::Array(infos)) = renderer.get("classBreakInfos") else {
@@ -481,9 +504,7 @@ fn class_breaks(renderer: &Value, geometry: Geometry, losses: &mut Vec<Loss>) ->
         losses,
     );
     let mut paints = Vec::new();
-    let mut thresholds = Vec::new();
-    // a first class with no lower bound becomes the fallback instead of a step stop
-    let mut fallback = default;
+    let mut classes = Vec::new();
     for (i, info) in infos.iter().enumerate() {
         let paint = symbol::parse(
             info.get("symbol"),
@@ -491,29 +512,30 @@ fn class_breaks(renderer: &Value, geometry: Geometry, losses: &mut Vec<Loss>) ->
             geometry,
             losses,
         );
-        match bounds[i] {
-            Some(bound) => {
-                thresholds.push(bound);
-                paints.push(paint);
-            }
-            None if i == 0 => {
-                loss(
-                    losses,
-                    "renderer.minValue",
-                    "missing, the first class is used below the second class break",
-                );
-                fallback = paint;
-            }
-            None => {
-                loss(
-                    losses,
-                    format!("renderer.classBreakInfos[{i}].classMinValue"),
-                    "no lower bound for this class, class skipped",
-                );
-            }
+        let lower = bounds[i];
+        if lower.is_none() && i > 0 {
+            loss(
+                losses,
+                format!("renderer.classBreakInfos[{i}].classMinValue"),
+                "no lower bound for this class, class skipped",
+            );
+            continue;
         }
+        if lower.is_none() {
+            loss(
+                losses,
+                "renderer.minValue",
+                "missing, the first class has no lower bound",
+            );
+        }
+        classes.push(ClassRange {
+            lower,
+            upper: number(info, "classMaxValue").or(bounds.get(i + 1).copied().flatten()),
+        });
+        paints.push(paint);
     }
-    if thresholds.windows(2).any(|w| w[1] <= w[0]) {
+    let lower_bounds: Vec<f64> = classes.iter().filter_map(|class| class.lower).collect();
+    if lower_bounds.windows(2).any(|w| w[1] <= w[0]) {
         loss(
             losses,
             "renderer.classBreakInfos",
@@ -521,24 +543,14 @@ fn class_breaks(renderer: &Value, geometry: Geometry, losses: &mut Vec<Loss>) ->
         );
         return None;
     }
-    if let Some(max) = number(infos.last()?, "classMaxValue") {
-        loss(
-            losses,
-            format!(
-                "renderer.classBreakInfos[{}].classMaxValue: {max}",
-                infos.len() - 1
-            ),
-            "values above the last class keep the last class symbol, a step has no upper bound",
-        );
-    }
 
     Some(Branched {
-        keys: Keys::Step {
+        keys: Keys::Range {
             input: json!(["get", field]),
-            thresholds,
+            classes,
         },
         paints,
-        default: fallback,
+        default,
     })
 }
 

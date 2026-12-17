@@ -3,7 +3,7 @@
 //! Allows registering custom functions that can be called within style
 //! expressions. Functions receive evaluated arguments and produce an ExprValue.
 
-use crate::{EvalContext, ExprValue, Expression, evaluate};
+use crate::{EvalContext, ExprValue, Expression};
 use std::collections::HashMap;
 
 /// A custom function signature: receives arguments and returns a value.
@@ -177,19 +177,6 @@ impl FunctionRegistry {
     pub fn function_names(&self) -> Vec<&str> {
         self.functions.keys().map(|s| s.as_str()).collect()
     }
-}
-
-/// Evaluate an expression with custom function support.
-/// Function calls are represented as Expression::Literal with a special
-/// call structure, or via this helper that wraps standard evaluation.
-pub fn evaluate_with_functions(
-    expr: &Expression,
-    ctx: &EvalContext<'_>,
-    _registry: &FunctionRegistry,
-) -> ExprValue {
-    // Standard expressions are evaluated directly.
-    // Custom function calls go through FunctionCall::evaluate().
-    evaluate(expr, ctx)
 }
 
 /// A function call expression node (for use in extended expression trees).

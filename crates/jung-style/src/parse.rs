@@ -329,6 +329,9 @@ fn parse_css_color(s: &str) -> Option<Color> {
 }
 
 fn parse_hex_color(hex: &str) -> Option<Color> {
+    if !hex.is_ascii() {
+        return None;
+    }
     match hex.len() {
         3 => {
             let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
@@ -371,6 +374,7 @@ mod tests {
             Some(Color::rgba(0, 255, 0, 128))
         );
         assert_eq!(parse_css_color("#fff"), Some(Color::rgb(255, 255, 255)));
+        assert_eq!(parse_css_color("#\u{e9}1"), None);
     }
 
     #[test]
