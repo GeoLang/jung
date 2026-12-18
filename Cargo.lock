@@ -641,7 +641,7 @@ version = "0.1.0"
 dependencies = [
  "jung-core",
  "jung-style",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "vello",
 ]
 
