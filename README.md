@@ -17,7 +17,7 @@ cat > data.geojson <<'EOF'
 {"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,1],[0,0]]]}}]}
 EOF
 cat > style.json <<'EOF'
-{"version":8,"layers":[{"id":"park","type":"fill","paint":{"fill-color":"#228b22"}}]}
+{"version":8,"layers":[{"id":"park","type":"fill","source":"data","paint":{"fill-color":"#228b22"}}]}
 EOF
 jung --style style.json --input data.geojson --output tile.rgba --width 256 --height 256
 ```

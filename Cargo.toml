@@ -11,6 +11,7 @@ authors = ["GeoLang <tiletopia@proton.me>"]
 description = "Geospatial data visualization and map styling"
 
 [workspace.dependencies]
+color = "0.3"
 jung-core = { path = "crates/jung-core" }
 jung-mvt = { path = "crates/jung-mvt" }
 jung-style = { path = "crates/jung-style" }

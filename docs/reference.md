@@ -13,12 +13,13 @@ Jung renders geospatial features with a Mapbox GL style into RGBA pixels, or int
 
 ### Core Rendering
 - **Line Rendering**: variable width, dash patterns, line caps (butt/round/square), line joins (miter/round/bevel), offset
-- **Polygon Rendering**: scanline fill with holes, and a stroke that takes `line-opacity`
+- **Polygon Rendering**: scanline fill with holes, blended with `fill-opacity` and the alpha of `fill-color`. A `line` layer strokes polygon outlines
+- **Layer Matching**: a layer draws the features of its `source` and `source-layer` that fit its `type`, pass its `filter` and are inside its zoom range
 - **Data-Driven Styling**: property-based expressions for dynamic colors, widths, sizes
 - **Zoom-Dependent Styling**: `["zoom"]` in an expression reads the zoom passed to `Renderer::render_at_zoom`. `render` uses zoom 0
-- **Icon/Marker Rendering**: `icon-*` properties draw from a `SpriteAtlas` passed to `Renderer::render_with_sprites`, `render` draws no icons. Built-in icon shapes (circle, square, diamond, star, triangle), alpha-composited blitting
+- **Icon/Marker Rendering**: a `symbol` layer's `icon-*` properties draw from a `SpriteAtlas` passed to `Renderer::render_with_sprites`, `render` draws no icons. Built-in icon shapes (circle, square, diamond, star, triangle), alpha-composited blitting
 - **Symbol Library**: 16 built-in vector symbols (pin, flag, airport, hospital, fuel, parking, tree, mountain, shields, hazards) rendered at any resolution
-- **Labels**: `Renderer::render` draws a style's `text-field` on point and line features: TTF glyphs, priority deconfliction, text along lines. You supply the font, jung embeds none
+- **Labels**: `Renderer::render` draws a `symbol` layer's `text-field` on point and line features: TTF glyphs, priority deconfliction, text along lines. You supply the font, jung embeds none
 - **TrueType Font Rendering**: TTF/OTF parsing via skrifa, glyph rasterization at arbitrary sizes, kerning, grayscale coverage anti-aliasing, rotated glyphs
 - **Curved Labels**: text placed along line geometries, per-character rotation, max angle rejection, repeat spacing
 
@@ -102,7 +103,7 @@ jung-core/
 ├── geometry.rs         Point, Geometry, Feature types
 ├── geojson.rs          GeoJSON geometry parsing, one geometry per collection member
 ├── line.rs             Line rendering with caps, joins, dash patterns
-├── polygon.rs          Polygon fill and stroke
+├── polygon.rs          Polygon fill
 ├── antialias.rs        Anti-aliased lines, circles, polygons (Wu/distance)
 ├── marker.rs           Icon/sprite rendering and blitting
 ├── symbols.rs          Built-in vector symbol library (16 icons)
@@ -136,6 +137,7 @@ jung-mvt/
 
 jung-style/
 ├── expr.rs             Expression AST, evaluation, StyleValue<T>
+├── filter.rs           Layer filters, legacy and expression form
 ├── functions.rs        Custom function registry
 └── parse.rs            JSON style parser (a Mapbox GL subset)
 
@@ -166,10 +168,19 @@ jung --style style.json --input data.geojson --output tile.rgba \
   --font /usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf --font-family "DejaVu Sans"
 ```
 
+The input file is one style source. When the style's layers name several, pick one
+with `--source`, and pick a vector tile layer with `--source-layer`. `--zoom` sets the
+zoom that `minzoom`, `maxzoom` and `["zoom"]` are compared with, 0 by default:
+
+```bash
+jung --style basemap.json --input roads.geojson --output tile.rgba \
+  --source protomaps --source-layer roads --zoom 14
+```
+
 ### Library Usage
 
 ```rust
-use jung_core::geometry::{Feature, Geometry, Point};
+use jung_core::geometry::{Feature, Geometry, Point, SourceFeatures};
 use jung_core::renderer::{BBox, Renderer};
 use jung_style::parse_style;
 
@@ -177,6 +188,8 @@ let style_json = r#"{
     "name": "my-style",
     "layers": [{
         "id": "cities",
+        "type": "circle",
+        "source": "places",
         "paint": { "circle-color": "#ff0000", "circle-radius": 5.0 }
     }]
 }"#;
@@ -190,7 +203,8 @@ let features = vec![Feature {
 }];
 
 let bbox = BBox { min_x: -74.1, min_y: 40.6, max_x: -73.8, max_y: 40.9 };
-let pixels = renderer.render(&style, &features, &bbox).unwrap();
+let sources = [SourceFeatures { source: "places", source_layer: None, features: &features }];
+let pixels = renderer.render(&style, &sources, &bbox).unwrap();
 ```
 
 ### Military Symbology
@@ -244,7 +258,7 @@ fonts.insert("DejaVu Sans", face);
 
 // text-field, text-size, text-font and text-color now draw
 let renderer = Renderer::new(512, 512).unwrap().with_fonts(fonts);
-let pixels = renderer.render(&style, &features, &bbox).unwrap();
+let pixels = renderer.render(&style, &sources, &bbox).unwrap();
 ```
 
 ### Custom Functions
@@ -309,6 +323,8 @@ renderer.add_font('DejaVu Sans', new Uint8Array(font));
 const styleJson = JSON.stringify({
     layers: [{
         id: 'labels',
+        type: 'symbol',
+        source: 'places',
         paint: { 'text-color': '#003366' },
         layout: { 'text-field': '{name}', 'text-size': 20, 'text-font': ['DejaVu Sans'] },
     }],
@@ -324,6 +340,10 @@ const imageData = new ImageData(new Uint8ClampedArray(pixels), 256, 256);
 ctx.putImageData(imageData, 0, 0);
 ```
 
+`render_to_pixels` renders at zoom 0, and the GeoJSON is the style's one source, so a
+style whose layers name several sources throws, and a layer with a `source-layer` draws
+nothing.
+
 One `Renderer` serves any number of renders, so load the font once and reuse it
 per tile. `{name}` reads the `name` member of each feature's `properties`, and a
 feature without it draws no label.
@@ -338,19 +358,24 @@ Jung reads a subset of the Mapbox GL style format:
     "layers": [
         {
             "id": "buildings",
-            "source": "buildings-source",
+            "type": "fill",
+            "source": "city",
+            "source-layer": "buildings",
+            "minzoom": 13,
             "paint": {
                 "fill-color": ["interpolate", ["linear"], ["get", "height"],
                     0, "#d4d4d4",
                     50, "#888888"
                 ],
-                "line-color": "#666666",
-                "line-width": 1.0
+                "fill-opacity": 0.8
             }
         },
         {
             "id": "roads",
-            "source": "roads-source",
+            "type": "line",
+            "source": "city",
+            "source-layer": "roads",
+            "filter": ["!=", ["get", "class"], "rail"],
             "paint": {
                 "line-color": ["match", ["get", "class"],
                     "highway", "#ff6600",
@@ -371,19 +396,37 @@ Jung reads a subset of the Mapbox GL style format:
 
 The Block column is the style-layer object the property deserializes from. A property put in the wrong block, or one not in this table, is ignored silently.
 
-Every layer draws every feature. A layer's `source` is read but never used for matching, and there is no layer `type` or `filter`. To style kinds of feature differently, branch on `["geometry-type"]` or a property with `case` or `match`. `circle-color` fills points only when the layer has no `fill-color`.
+`parse_style` returns an error with the layer's id for a layer with no `type`, a `type` other than `background`, `fill`, `line`, `circle` and `symbol`, a layer with no `source` unless it is a `background`, and a filter, expression or color jung cannot evaluate.
+
+A layer draws the features whose source and vector tile layer match its `source` and `source-layer`, from `minzoom` up to but not including `maxzoom`, unless its `visibility` is `none`. Callers name the source of the features they pass with `SourceFeatures`, and `Style::only_source` gives the name when the style has one.
+
+| `type` | Draws |
+|--------|-------|
+| `background` | the whole canvas |
+| `fill` | the inside of polygons |
+| `line` | lines and the outlines of polygons |
+| `circle` | a circle on each point |
+| `symbol` | the icon and label of points, and the label of lines |
+
+`filter` takes the expression form, and the legacy form with `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `!in`, `has`, `!has`, `all`, `any`, `none` and the `$type` key. Feature ids are not decoded, so `$id` and `["id"]` are errors. So is a legacy filter nested in an expression filter.
+
+A data-driven property also takes a zoom function, `{"base": 1.4, "stops": [[5, 1], [15, 10]]}`. Numbers and colors blend between stops, other values hold until the next stop. A function of a property is an error.
 
 | Property | Block | Type | Data-Driven | Description |
 |----------|-------|------|:-----------:|-------------|
+| `background-color` | paint | color | ✓ | Canvas color, black by default |
+| `background-opacity` | paint | number | ✓ | Canvas color opacity (0-1) |
 | `fill-color` | paint | color | ✓ | Polygon fill color |
+| `fill-opacity` | paint | number | ✓ | Polygon fill opacity (0-1) |
 | `line-color` | paint | color | ✓ | Line/stroke color |
 | `line-width` | paint | number | ✓ | Line width in pixels |
 | `line-cap` | layout | enum | | `butt`, `round`, `square` |
 | `line-join` | layout | enum | | `miter`, `round`, `bevel` |
-| `line-dasharray` | paint | number[] | | Dash/gap pattern |
+| `line-dasharray` | paint | number[] | ✓ | Dash and gap lengths in multiples of the line width |
 | `line-offset` | paint | number | ✓ | Perpendicular offset |
 | `line-opacity` | paint | number | ✓ | Line opacity (0-1) |
 | `circle-color` | paint | color | ✓ | Point circle color |
+| `circle-opacity` | paint | number | ✓ | Point circle opacity (0-1) |
 | `circle-radius` | paint | number | ✓ | Point circle radius |
 | `icon-image` | layout | string | ✓ | Sprite name for icon |
 | `icon-size` | layout | number | ✓ | Icon scale factor |
@@ -393,7 +436,7 @@ Every layer draws every feature. A layer's `source` is read but never used for m
 | `text-color` | paint | color | ✓ | Label color, black by default |
 | `text-field` | layout | string | ✓ | Label text, with `{property}` tokens |
 | `text-size` | layout | number | ✓ | Label size in pixels, 16 by default |
-| `text-font` | layout | string[] | | First entry picks a family from the renderer's `FontSet` |
+| `text-font` | layout | string[] | ✓ | First entry picks a family from the renderer's `FontSet` |
 
 Labels need a font: `Renderer::with_fonts`, since jung embeds none. Without one, text layers draw nothing and `text_layers_without_font` names them. Point features label straight, line features label along the line, and polygons do not label at all. `text-size` also sets collision priority, so bigger text survives where labels overlap.
 
@@ -403,23 +446,23 @@ Labels need a font: `Renderer::with_fonts`, since jung embeds none. Without one,
 
 | Category | Operators |
 |----------|-----------|
-| Data | `get`, `has`, `geometry-type`, `id` |
+| Data | `get`, `has`, `geometry-type`, `in`, `length` |
 | Zoom | `zoom` |
 | Comparison | `==`, `!=`, `>`, `>=`, `<`, `<=` |
 | Logical | `all`, `any`, `!` |
 | Math | `+`, `*`, `-`, `/`, `%`, `min`, `max`, `abs`, `floor`, `ceil`, `round` |
-| String | `concat`, `upcase`, `downcase` |
+| String | `concat`, `format`, `upcase`, `downcase`, `is-supported-script` |
 | Control | `case`, `match`, `coalesce` |
 | Interpolation | `interpolate` (linear, exponential, cubic-bezier) |
 | Steps | `step` |
 | Literal | `literal` |
 | Conversion | `to-number`, `to-string`, `to-boolean`, `to-color` |
 
+`format` joins its text sections and drops their font, scale and color. `is-supported-script` is false for right-to-left, Indic, Tibetan, Myanmar and Khmer text, which jung does not shape.
+
 ### Color Formats
 
-- Hex: `#rgb`, `#rrggbb`, `#rrggbbaa`
-- Named: `red`, `green`, `blue`, `white`, `black`, `yellow`, `cyan`, `magenta`, `transparent`
-- Function: `rgb(r, g, b)`, `rgba(r, g, b, a)`
+Any CSS color: hex, named, `rgb()`, `rgba()`, `hsl()` and `hsla()`.
 
 A string in an expression stays a string, so `["==", ["get", "class"], "red"]` compares text. It is read as a color where a color property takes the result, so `["get", "color"]` works with a property holding `"#ff0000"`.
 
@@ -444,7 +487,7 @@ wasm-pack build crates/jung-wasm --target web
 Jung is a library, not a compose service.
 
 - **[Ptolemy](https://github.com/GeoLang/ptolemy)** uses `jung-esri` to translate an ArcGIS `drawingInfo` into Mapbox GL style layers on `GET /datasets/{id}/style`.
-- **[TerraVista](https://github.com/GeoLang/terravista)** uses `jung-mvt` to decode vector tiles.
+- **[TerraVista](https://github.com/GeoLang/terravista)** uses `jung-mvt` to decode vector tiles and `jung-style` to read and evaluate style documents.
 - **[Fenestra](https://github.com/GeoLang/fenestra)** encodes its OGC API vector tiles with `jung-mvt` from jung `master`. It can also build a Vello scene behind its optional `vello` feature, pinned to jung `v0.1.0`. The platform deploy does not enable that feature.
 - **[ViewTopia](https://github.com/GeoLang/viewtopia)** does not import `jung-wasm`. Client styling is MapLibre / Cesium.
 

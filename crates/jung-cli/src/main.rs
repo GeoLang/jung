@@ -1,6 +1,6 @@
 use clap::Parser;
 use jung_core::geojson::parse_geojson_geometry;
-use jung_core::geometry::Feature;
+use jung_core::geometry::{Feature, SourceFeatures};
 use jung_core::ogc::envelope;
 use jung_core::renderer::{BBox, Renderer};
 use jung_core::text::{FontFace, FontSet};
@@ -45,6 +45,18 @@ struct Cli {
     /// Family name the font answers to, matching the style's text-font
     #[arg(long, default_value = "default")]
     font_family: String,
+
+    /// Zoom the style's layers and expressions are evaluated at
+    #[arg(long, default_value = "0")]
+    zoom: f64,
+
+    /// Style source the input features belong to, required when the style has several
+    #[arg(long)]
+    source: Option<String>,
+
+    /// Vector tile layer the input features belong to, matching the style's source-layer
+    #[arg(long)]
+    source_layer: Option<String>,
 }
 
 fn main() {
@@ -109,8 +121,23 @@ fn main() {
         );
     }
 
+    let source = cli.source.as_deref().or_else(|| {
+        style.only_source().unwrap_or_else(|e| {
+            eprintln!("Error matching the input to the style: {e}. Pass --source");
+            process::exit(1);
+        })
+    });
+    let sources: Vec<SourceFeatures> = source
+        .map(|source| SourceFeatures {
+            source,
+            source_layer: cli.source_layer.as_deref(),
+            features: &features,
+        })
+        .into_iter()
+        .collect();
+
     let buffer = renderer
-        .render(&style, &features, &bbox)
+        .render_at_zoom(&style, &sources, &bbox, cli.zoom)
         .unwrap_or_else(|e| {
             eprintln!("Render error: {e}");
             process::exit(1);
@@ -231,6 +258,8 @@ mod tests {
     /// its own `name`.
     const GREEN_TOKEN_STYLE: &str = r##"{"layers": [{
         "id": "labels",
+        "type": "symbol",
+        "source": "test",
         "paint": { "text-color": "#00ff00" },
         "layout": { "text-field": "{name}", "text-size": 24.0, "text-font": ["Test Sans"] }
     }]}"##;
@@ -257,11 +286,12 @@ mod tests {
         ]
     }"#;
 
-    /// One layer that strokes lines and fills polygons, no text.
-    const GREEN_GEOMETRY_STYLE: &str = r##"{"layers": [{
-        "id": "geometry",
-        "paint": { "fill-color": "#00ff00", "line-color": "#00ff00", "line-width": 2.0 }
-    }]}"##;
+    /// One layer fills polygons and one strokes lines, no text.
+    const GREEN_GEOMETRY_STYLE: &str = r##"{"layers": [
+        { "id": "fills", "type": "fill", "source": "test", "paint": { "fill-color": "#00ff00" } },
+        { "id": "lines", "type": "line", "source": "test",
+          "paint": { "line-color": "#00ff00", "line-width": 2.0 } }
+    ]}"##;
 
     const DIAGONAL_LINE_AND_SQUARE: &str = r#"{
         "type": "FeatureCollection",
@@ -325,13 +355,23 @@ mod tests {
             .find_map(|path| fs::read(path).ok().and_then(FontFace::from_bytes))
     }
 
+    fn test_source(features: &[Feature]) -> [SourceFeatures<'_>; 1] {
+        [SourceFeatures {
+            source: "test",
+            source_layer: None,
+            features,
+        }]
+    }
+
     fn green_pixel_count(geojson: &str, face: FontFace) -> usize {
         let mut fonts = FontSet::new();
         fonts.insert("Test Sans", face);
         let renderer = Renderer::new(256, 256).unwrap().with_fonts(fonts);
         let style = parse_style(GREEN_TOKEN_STYLE).unwrap();
         let features = parse_geojson_features(geojson).unwrap();
-        let buffer = renderer.render(&style, &features, &UNIT_BBOX).unwrap();
+        let buffer = renderer
+            .render(&style, &test_source(&features), &UNIT_BBOX)
+            .unwrap();
         buffer
             .data
             .chunks(4)
@@ -342,7 +382,9 @@ mod tests {
     fn drawn_pixel_count(features: &[Feature]) -> usize {
         let renderer = Renderer::new(256, 256).unwrap();
         let style = parse_style(GREEN_GEOMETRY_STYLE).unwrap();
-        let buffer = renderer.render(&style, features, &UNIT_BBOX).unwrap();
+        let buffer = renderer
+            .render(&style, &test_source(features), &UNIT_BBOX)
+            .unwrap();
         buffer.data.chunks(4).filter(|px| px[3] > 0).count()
     }
 

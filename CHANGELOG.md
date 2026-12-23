@@ -4,8 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- 2026-12-23: `fill-opacity`, `circle-opacity` and `background` layers.
+  `jung-vello` applies `line-opacity`, which it ignored.
+- 2026-12-23: stop functions, the operators `in`, `length`, `format` and
+  `is-supported-script`, array labels in `match`, and every CSS color.
+- 2026-12-23: the CLI takes `--zoom`, `--source` and `--source-layer`.
+
+### Changed
+
+- 2026-12-23: a style layer draws only the features that match its `source`,
+  `source-layer`, `type`, `filter`, zoom range and `visibility`.
+- 2026-12-23: `Renderer` and `SceneBuilder::build` take `SourceFeatures`, and
+  `Layer::new` replaces `Layer::default`.
+- 2026-12-23: an unsupported filter, expression, color or layer type is an
+  error with the layer id. The `id` operator always gave null and is such an
+  error.
+
 ### Fixed
 
+- 2026-12-23: dash lengths are multiples of the line width, and a dash pattern
+  of zeros no longer loops forever.
 - 2026-12-17: style expressions keep text as text. `["==", ["get", "class"],
   "red"]` was never true and `concat` wrote `white` as
   `rgba(255,255,255,255)`. A color property now accepts a string a feature

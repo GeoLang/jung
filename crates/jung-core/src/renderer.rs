@@ -1,11 +1,13 @@
 use crate::curved_label::{CurvedLabelParams, PlacedChar, place_curved_label, to_screen_coords};
-use crate::geometry::{Feature, Geometry, Point};
+use crate::geometry::{Feature, Geometry, Point, SourceFeatures, layer_features};
 use crate::label_priority::{LabelCandidate, LabelPriority, PriorityLabelEngine};
 use crate::line::{LineParams, render_line};
 use crate::marker::{IconPlacement, SpriteAtlas, blit_icon_placed};
-use crate::polygon::render_polygon;
+use crate::polygon::{blend_pixel, fill_polygon};
 use crate::text::{FontFace, FontSet};
-use jung_style::{Color, EvalContext, Layer, PropertyValue, Style, resolve_color, resolve_f32};
+use jung_style::{
+    Color, EvalContext, Layer, LayerType, PropertyValue, Style, resolve_color, resolve_f32,
+};
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -76,17 +78,6 @@ impl PixelBuffer {
             data: vec![0; (width * height * 4) as usize],
         }
     }
-
-    fn set_pixel(&mut self, x: u32, y: u32, color: Color) {
-        if x >= self.width || y >= self.height {
-            return;
-        }
-        let idx = ((y * self.width + x) * 4) as usize;
-        self.data[idx] = color.r;
-        self.data[idx + 1] = color.g;
-        self.data[idx + 2] = color.b;
-        self.data[idx + 3] = color.a;
-    }
 }
 
 /// Text a render placed, in canvas pixels.
@@ -138,61 +129,62 @@ impl Renderer {
     /// Ids of the style's text layers this renderer has no font for, so a caller
     /// can report labels it is about to skip.
     pub fn text_layers_without_font<'a>(&self, style: &'a Style) -> Vec<&'a str> {
+        if !self.fonts.is_empty() {
+            return Vec::new();
+        }
         style
             .layers
             .iter()
-            .filter(|layer| {
-                layer.text_field.is_some() && self.fonts.get(layer.font_family.as_deref()).is_none()
-            })
+            .filter(|layer| layer.layer_type == LayerType::Symbol && layer.text_field.is_some())
             .map(|layer| layer.id.as_str())
             .collect()
     }
 
-    /// Render features according to the given style within the bounding box.
+    /// Render features according to the given style within the bounding box, at
+    /// zoom 0. A layer draws the features of its `source` and `source-layer`
+    /// that pass its `filter`.
     ///
     /// Text layers draw only when the renderer has a font, see `with_fonts`, and
     /// labels land over all geometry whatever order their layer sits in.
     pub fn render(
         &self,
         style: &Style,
-        features: &[Feature],
+        sources: &[SourceFeatures],
         bbox: &BBox,
     ) -> Result<PixelBuffer, RenderError> {
-        self.render_at_zoom(style, features, bbox, 0.0)
+        self.render_at_zoom(style, sources, bbox, 0.0)
     }
 
     /// Render features with a sprite atlas for icon rendering.
     pub fn render_with_sprites(
         &self,
         style: &Style,
-        features: &[Feature],
+        sources: &[SourceFeatures],
         bbox: &BBox,
         zoom: f64,
         sprites: &SpriteAtlas,
     ) -> Result<PixelBuffer, RenderError> {
-        if style.layers.is_empty() {
-            return Err(RenderError::NoLayers);
-        }
-
-        let mut buffer = PixelBuffer::new(self.width, self.height);
-
-        for layer in &style.layers {
-            for feature in features {
-                self.render_feature_impl(&mut buffer, layer, feature, bbox, zoom, Some(sprites));
-            }
-        }
-        self.draw_labels(&mut buffer, &self.place_labels(style, features, bbox, zoom));
-
-        Ok(buffer)
+        self.render_layers(style, sources, bbox, zoom, Some(sprites))
     }
 
     /// Render features at a specific zoom level (enables zoom-dependent expressions).
     pub fn render_at_zoom(
         &self,
         style: &Style,
-        features: &[Feature],
+        sources: &[SourceFeatures],
         bbox: &BBox,
         zoom: f64,
+    ) -> Result<PixelBuffer, RenderError> {
+        self.render_layers(style, sources, bbox, zoom, None)
+    }
+
+    fn render_layers(
+        &self,
+        style: &Style,
+        sources: &[SourceFeatures],
+        bbox: &BBox,
+        zoom: f64,
+        sprites: Option<&SpriteAtlas>,
     ) -> Result<PixelBuffer, RenderError> {
         if style.layers.is_empty() {
             return Err(RenderError::NoLayers);
@@ -201,13 +193,27 @@ impl Renderer {
         let mut buffer = PixelBuffer::new(self.width, self.height);
 
         for layer in &style.layers {
-            for feature in features {
-                self.render_feature_impl(&mut buffer, layer, feature, bbox, zoom, None);
+            if layer.layer_type == LayerType::Background && layer.draws_at_zoom(zoom) {
+                self.paint_background(&mut buffer, layer, zoom);
+            }
+            for (feature, ctx) in layer_features(layer, sources, zoom) {
+                self.render_feature(&mut buffer, layer, feature, bbox, &ctx, sprites);
             }
         }
-        self.draw_labels(&mut buffer, &self.place_labels(style, features, bbox, zoom));
+        self.draw_labels(&mut buffer, &self.place_labels(style, sources, bbox, zoom));
 
         Ok(buffer)
+    }
+
+    fn paint_background(&self, buffer: &mut PixelBuffer, layer: &Layer, zoom: f64) {
+        let color = layer
+            .fill_color_with_opacity(&EvalContext::without_feature(zoom))
+            .unwrap_or(Color::rgb(0, 0, 0));
+        for y in 0..self.height {
+            for x in 0..self.width {
+                blend_pixel(buffer, x, y, color);
+            }
+        }
     }
 
     /// Place every label the style's text layers ask for, deconflicted by
@@ -215,22 +221,29 @@ impl Renderer {
     pub fn place_labels(
         &self,
         style: &Style,
-        features: &[Feature],
+        sources: &[SourceFeatures],
         bbox: &BBox,
         zoom: f64,
     ) -> Vec<LabelPlacement> {
         let mut collector = LabelCollector::default();
 
         for layer in &style.layers {
+            if layer.layer_type != LayerType::Symbol {
+                continue;
+            }
             let Some(text_field) = layer.text_field.as_ref() else {
                 continue;
             };
-            let Some(font) = self.fonts.get(layer.font_family.as_deref()) else {
-                continue;
-            };
 
-            for feature in features {
-                let ctx = feature.eval_context(zoom);
+            for (feature, ctx) in layer_features(layer, sources, zoom) {
+                let font_family = layer
+                    .font_families
+                    .as_ref()
+                    .and_then(|families| families.resolve(&ctx))
+                    .and_then(|families| families.into_iter().next());
+                let Some(font) = self.fonts.get(font_family.as_deref()) else {
+                    continue;
+                };
                 let Some(template) = text_field.resolve(&ctx) else {
                     continue;
                 };
@@ -246,7 +259,7 @@ impl Renderer {
                 }
                 let text_style = TextStyle {
                     font,
-                    family: layer.font_family.as_deref(),
+                    family: font_family.as_deref(),
                     size,
                     color: resolve_color(&layer.text_color, &ctx).unwrap_or(DEFAULT_TEXT_COLOR),
                     priority: priority_for_text_size(size),
@@ -305,58 +318,65 @@ impl Renderer {
         }
     }
 
-    fn render_feature_impl(
+    fn render_feature(
         &self,
         buffer: &mut PixelBuffer,
         layer: &Layer,
         feature: &Feature,
         bbox: &BBox,
-        zoom: f64,
+        ctx: &EvalContext,
         sprites: Option<&SpriteAtlas>,
     ) {
-        let ctx = feature.eval_context(zoom);
+        let points: &[Point] = match &feature.geometry {
+            Geometry::Point(point) => std::slice::from_ref(point),
+            Geometry::MultiPoint(points) => points,
+            _ => &[],
+        };
+        let lines: &[Vec<Point>] = match &feature.geometry {
+            Geometry::LineString(line) => std::slice::from_ref(line),
+            Geometry::MultiLineString(lines) => lines,
+            _ => &[],
+        };
+        let polygons: Vec<(&Vec<Point>, &Vec<Vec<Point>>)> = match &feature.geometry {
+            Geometry::Polygon { exterior, holes } => vec![(exterior, holes)],
+            Geometry::MultiPolygon(polygons) => polygons
+                .iter()
+                .map(|polygon| (&polygon.exterior, &polygon.holes))
+                .collect(),
+            _ => Vec::new(),
+        };
 
-        match &feature.geometry {
-            Geometry::Point(pt) => self.render_point(buffer, layer, pt, bbox, &ctx, sprites),
-            Geometry::MultiPoint(pts) => {
-                for pt in pts {
-                    self.render_point(buffer, layer, pt, bbox, &ctx, sprites);
+        match layer.layer_type {
+            LayerType::Fill => {
+                let color = layer
+                    .fill_color_with_opacity(ctx)
+                    .unwrap_or(Color::rgba(0, 0, 0, 0));
+                for (exterior, holes) in polygons {
+                    fill_polygon(buffer, exterior, holes, bbox, color);
                 }
             }
-            Geometry::LineString(pts) => {
-                self.render_linestring(buffer, layer, pts, bbox, &ctx);
-            }
-            Geometry::MultiLineString(lines) => {
+            LayerType::Line => {
                 for line in lines {
-                    self.render_linestring(buffer, layer, line, bbox, &ctx);
+                    self.render_linestring(buffer, layer, line, bbox, ctx);
+                }
+                for (exterior, holes) in polygons {
+                    self.render_linestring(buffer, layer, exterior, bbox, ctx);
+                    for hole in holes {
+                        self.render_linestring(buffer, layer, hole, bbox, ctx);
+                    }
                 }
             }
-            Geometry::Polygon { exterior, holes } => {
-                render_polygon(
-                    buffer,
-                    exterior,
-                    holes,
-                    bbox,
-                    self.width,
-                    self.height,
-                    layer,
-                    &ctx,
-                );
-            }
-            Geometry::MultiPolygon(polys) => {
-                for poly in polys {
-                    render_polygon(
-                        buffer,
-                        &poly.exterior,
-                        &poly.holes,
-                        bbox,
-                        self.width,
-                        self.height,
-                        layer,
-                        &ctx,
-                    );
+            LayerType::Circle => {
+                for point in points {
+                    self.render_circle(buffer, layer, point, bbox, ctx);
                 }
             }
+            LayerType::Symbol => {
+                for point in points {
+                    self.render_icon(buffer, layer, point, bbox, ctx, sprites);
+                }
+            }
+            LayerType::Background => {}
         }
     }
 
@@ -368,19 +388,30 @@ impl Renderer {
         bbox: &BBox,
         ctx: &EvalContext,
     ) {
+        let width = resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0);
+        if width <= 0.0 {
+            return;
+        }
         let params = LineParams {
-            color: resolve_color(&layer.stroke_color, ctx).unwrap_or(Color::rgb(0, 0, 0)),
-            width: resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0),
+            color: layer
+                .stroke_color_with_opacity(ctx)
+                .unwrap_or(Color::rgb(0, 0, 0)),
+            width,
             cap: layer.line_cap,
             join: layer.line_join,
-            dasharray: layer.line_dasharray.clone(),
+            // mapbox gl dash lengths are multiples of the line width
+            dasharray: layer
+                .line_dasharray
+                .as_ref()
+                .and_then(|dashes| dashes.resolve(ctx))
+                .map(|dashes| dashes.iter().map(|length| length * width).collect()),
             offset: resolve_f32(&layer.line_offset, ctx).unwrap_or(0.0),
             opacity: resolve_f32(&layer.line_opacity, ctx).unwrap_or(1.0),
         };
         render_line(buffer, points, bbox, self.width, self.height, &params);
     }
 
-    fn render_point(
+    fn render_icon(
         &self,
         buffer: &mut PixelBuffer,
         layer: &Layer,
@@ -389,36 +420,40 @@ impl Renderer {
         ctx: &EvalContext,
         sprites: Option<&SpriteAtlas>,
     ) {
-        let (px, py) = bbox.map_to_screen(pt, self.width, self.height);
-
-        // Try icon rendering first
-        if let Some(icon) = layer
+        let Some(icon) = layer
             .icon_image
             .as_ref()
             .and_then(|sv| sv.resolve(ctx))
             .and_then(|name| sprites.and_then(|atlas| atlas.get(&name)))
-        {
-            let placement = IconPlacement {
-                anchor: layer.icon_anchor,
-                offset: layer
-                    .icon_offset
-                    .map(|[ox, oy]| [ox as f64, oy as f64])
-                    .unwrap_or([0.0, 0.0]),
-                rotation_deg: resolve_f32(&layer.icon_rotate, ctx).unwrap_or(0.0) as f64,
-                scale: resolve_f32(&layer.icon_size, ctx).unwrap_or(1.0) as f64,
-            };
-            blit_icon_placed(buffer, icon, px, py, &placement);
+        else {
             return;
-        }
+        };
+        let (px, py) = bbox.map_to_screen(pt, self.width, self.height);
+        let placement = IconPlacement {
+            anchor: layer.icon_anchor,
+            offset: layer
+                .icon_offset
+                .map(|[ox, oy]| [ox as f64, oy as f64])
+                .unwrap_or([0.0, 0.0]),
+            rotation_deg: resolve_f32(&layer.icon_rotate, ctx).unwrap_or(0.0) as f64,
+            scale: resolve_f32(&layer.icon_size, ctx).unwrap_or(1.0) as f64,
+        };
+        blit_icon_placed(buffer, icon, px, py, &placement);
+    }
 
-        // Fallback: simple circle rasterization
+    fn render_circle(
+        &self,
+        buffer: &mut PixelBuffer,
+        layer: &Layer,
+        pt: &Point,
+        bbox: &BBox,
+        ctx: &EvalContext,
+    ) {
+        let (px, py) = bbox.map_to_screen(pt, self.width, self.height);
         let radius = resolve_f32(&layer.point_radius, ctx).unwrap_or(4.0) as i32;
-        let color = resolve_color(&layer.fill_color, ctx).unwrap_or(Color {
-            r: 255,
-            g: 0,
-            b: 0,
-            a: 255,
-        });
+        let color = layer
+            .fill_color_with_opacity(ctx)
+            .unwrap_or(Color::rgb(255, 0, 0));
 
         for dy in -radius..=radius {
             for dx in -radius..=radius {
@@ -426,7 +461,7 @@ impl Renderer {
                     let x = px as i32 + dx;
                     let y = py as i32 + dy;
                     if x >= 0 && y >= 0 {
-                        buffer.set_pixel(x as u32, y as u32, color);
+                        blend_pixel(buffer, x as u32, y as u32, color);
                     }
                 }
             }
@@ -643,14 +678,35 @@ fn property_to_string(value: &PropertyValue) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jung_style::{IconAnchor, StyleValue};
+    use jung_style::{IconAnchor, StyleValue, parse_style};
     use std::collections::HashMap;
+
+    const TEST_SOURCE: &str = "test";
+
+    fn test_source(features: &[Feature]) -> [SourceFeatures<'_>; 1] {
+        [SourceFeatures {
+            source: TEST_SOURCE,
+            source_layer: None,
+            features,
+        }]
+    }
+
+    fn test_layer(layer_type: LayerType) -> Layer {
+        Layer {
+            source: Some(TEST_SOURCE.to_string()),
+            ..Layer::new("test", layer_type)
+        }
+    }
+
+    fn pixel(buffer: &PixelBuffer, x: u32, y: u32) -> [u8; 4] {
+        let index = ((y * buffer.width + x) * 4) as usize;
+        buffer.data[index..index + 4].try_into().unwrap()
+    }
 
     fn test_style() -> Style {
         Style {
             name: "test".to_string(),
             layers: vec![Layer {
-                id: "points".to_string(),
                 fill_color: Some(StyleValue::Literal(Color {
                     r: 255,
                     g: 0,
@@ -658,7 +714,7 @@ mod tests {
                     a: 255,
                 })),
                 point_radius: Some(StyleValue::Literal(3.0)),
-                ..Default::default()
+                ..test_layer(LayerType::Circle)
             }],
         }
     }
@@ -673,7 +729,7 @@ mod tests {
             max_x: 1.0,
             max_y: 1.0,
         };
-        let result = renderer.render(&style, &[], &bbox).unwrap();
+        let result = renderer.render(&style, &test_source(&[]), &bbox).unwrap();
         assert_eq!(result.width, 256);
         assert_eq!(result.height, 256);
         // All pixels should be transparent black
@@ -694,7 +750,9 @@ mod tests {
             geometry: Geometry::Point(Point { x: 0.5, y: 0.5 }),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Center pixel should be red
         let cx = 128u32;
         let cy = 128u32;
@@ -724,17 +782,16 @@ mod tests {
             max_x: 1.0,
             max_y: 1.0,
         };
-        assert!(renderer.render(&style, &[], &bbox).is_err());
+        assert!(renderer.render(&style, &test_source(&[]), &bbox).is_err());
     }
 
     fn line_style(width: f32) -> Style {
         Style {
             name: "line-test".to_string(),
             layers: vec![Layer {
-                id: "lines".to_string(),
                 stroke_color: Some(StyleValue::Literal(Color::rgb(0, 255, 0))),
                 stroke_width: Some(StyleValue::Literal(width)),
-                ..Default::default()
+                ..test_layer(LayerType::Line)
             }],
         }
     }
@@ -756,7 +813,9 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Center of line should be green
         let cx = 128u32;
         let cy = 128u32;
@@ -784,7 +843,9 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Middle of the line (center of canvas) should have some green pixels
         let cx = 128u32;
         let cy = 128u32;
@@ -810,7 +871,9 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Intersection at center should be green
         let cx = 128u32;
         let cy = 128u32;
@@ -836,7 +899,9 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // All pixels should be transparent
         assert!(result.data.iter().all(|&b| b == 0));
     }
@@ -845,11 +910,8 @@ mod tests {
         Style {
             name: "poly-test".to_string(),
             layers: vec![Layer {
-                id: "polygons".to_string(),
                 fill_color: Some(StyleValue::Literal(Color::rgb(0, 0, 255))),
-                stroke_color: Some(StyleValue::Literal(Color::rgb(255, 255, 0))),
-                stroke_width: Some(StyleValue::Literal(2.0)),
-                ..Default::default()
+                ..test_layer(LayerType::Fill)
             }],
         }
     }
@@ -878,7 +940,9 @@ mod tests {
             },
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Center should be blue (fill)
         let cx = 128u32;
         let cy = 128u32;
@@ -895,9 +959,8 @@ mod tests {
         let style = Style {
             name: "hole-test".to_string(),
             layers: vec![Layer {
-                id: "polygons".to_string(),
                 fill_color: Some(StyleValue::Literal(Color::rgb(255, 0, 0))),
-                ..Default::default()
+                ..test_layer(LayerType::Fill)
             }],
         };
         let bbox = BBox {
@@ -926,7 +989,9 @@ mod tests {
             },
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Center (inside hole) should be transparent
         let cx = 128u32;
         let cy = 128u32;
@@ -977,7 +1042,9 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
         // Both polygons should have blue fill at their centers
         // First polygon center approx (64, 192) — y is flipped
         let idx1 = ((192u32 * 256 + 64) * 4) as usize;
@@ -994,7 +1061,6 @@ mod tests {
         let style = Style {
             name: "data-driven".to_string(),
             layers: vec![Layer {
-                id: "polygons".to_string(),
                 fill_color: Some(StyleValue::Expression(Expression::Case(
                     vec![(
                         Expression::Eq(
@@ -1005,7 +1071,7 @@ mod tests {
                     )],
                     Box::new(Expression::Literal(ExprValue::Color(Color::rgb(255, 0, 0)))),
                 ))),
-                ..Default::default()
+                ..test_layer(LayerType::Fill)
             }],
         };
         let bbox = BBox {
@@ -1057,7 +1123,9 @@ mod tests {
             },
         ];
 
-        let result = renderer.render(&style, &features, &bbox).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &bbox)
+            .unwrap();
 
         // Park polygon center (approx pixel 64, 192 with y-flip) → green
         let park_idx = ((192u32 * 256 + 64) * 4) as usize;
@@ -1083,7 +1151,6 @@ mod tests {
         let style = Style {
             name: "zoom-style".to_string(),
             layers: vec![Layer {
-                id: "lines".to_string(),
                 stroke_color: Some(StyleValue::Literal(Color::rgb(255, 0, 0))),
                 stroke_width: Some(StyleValue::Expression(Expression::Interpolate {
                     interpolation: Interpolation::Linear,
@@ -1093,7 +1160,7 @@ mod tests {
                         (15.0, Expression::Literal(ExprValue::Number(10.0))),
                     ],
                 })),
-                ..Default::default()
+                ..test_layer(LayerType::Line)
             }],
         };
         let bbox = BBox {
@@ -1112,11 +1179,11 @@ mod tests {
 
         // At zoom 5, width=1 → thin line (few pixels around center)
         let r5 = renderer
-            .render_at_zoom(&style, &features, &bbox, 5.0)
+            .render_at_zoom(&style, &test_source(&features), &bbox, 5.0)
             .unwrap();
         // At zoom 15, width=10 → thick line (many pixels around center)
         let r15 = renderer
-            .render_at_zoom(&style, &features, &bbox, 15.0)
+            .render_at_zoom(&style, &test_source(&features), &bbox, 15.0)
             .unwrap();
 
         // Count non-transparent pixels in each
@@ -1141,10 +1208,9 @@ mod tests {
         let style = Style {
             name: "icon-test".to_string(),
             layers: vec![Layer {
-                id: "icons".to_string(),
                 icon_image: Some(StyleValue::Literal("pin".to_string())),
                 icon_size: Some(StyleValue::Literal(1.0)),
-                ..Default::default()
+                ..test_layer(LayerType::Symbol)
             }],
         };
         let bbox = BBox {
@@ -1159,7 +1225,7 @@ mod tests {
         }];
 
         let result = renderer
-            .render_with_sprites(&style, &features, &bbox, 0.0, &atlas)
+            .render_with_sprites(&style, &test_source(&features), &bbox, 0.0, &atlas)
             .unwrap();
 
         // Center pixel should be blue (from the 6x6 square icon)
@@ -1191,13 +1257,12 @@ mod tests {
         let style = Style {
             name: "icon-placement".to_string(),
             layers: vec![Layer {
-                id: "icons".to_string(),
                 icon_image: Some(StyleValue::Literal("pin".to_string())),
                 icon_size: Some(StyleValue::Literal(1.0)),
                 icon_rotate: Some(StyleValue::Literal(90.0)),
                 icon_anchor: IconAnchor::TopLeft,
                 icon_offset: Some([4.0, -3.0]),
-                ..Default::default()
+                ..test_layer(LayerType::Symbol)
             }],
         };
         let bbox = BBox {
@@ -1212,7 +1277,7 @@ mod tests {
         }];
 
         let result = renderer
-            .render_with_sprites(&style, &features, &bbox, 0.0, &atlas)
+            .render_with_sprites(&style, &test_source(&features), &bbox, 0.0, &atlas)
             .unwrap();
 
         let mut expected = PixelBuffer::new(64, 64);
@@ -1273,9 +1338,11 @@ mod tests {
             eprintln!("skipping: no system font");
             return;
         };
-        let style = jung_style::parse_style(
+        let style = parse_style(
             r##"{"layers": [{
                 "id": "labels",
+                "type": "symbol",
+                "source": "test",
                 "paint": { "text-color": "#00ff00" },
                 "layout": { "text-field": "{name}", "text-size": 20.0, "text-font": ["Test Sans"] }
             }]}"##,
@@ -1283,7 +1350,7 @@ mod tests {
         .unwrap();
         let features = vec![named_point("Springfield", 0.5, 0.5)];
 
-        let placements = renderer.place_labels(&style, &features, &unit_bbox(), 0.0);
+        let placements = renderer.place_labels(&style, &test_source(&features), &unit_bbox(), 0.0);
         assert_eq!(placements.len(), 1);
         assert_eq!(placements[0].text, "Springfield");
         assert_eq!(placements[0].color, Color::rgb(0, 255, 0));
@@ -1293,7 +1360,9 @@ mod tests {
         assert!(x < 128.0 && x > 20.0, "label starts left of the point: {x}");
         assert!((y - 128.0).abs() < 20.0, "baseline near the point: {y}");
 
-        let result = renderer.render(&style, &features, &unit_bbox()).unwrap();
+        let result = renderer
+            .render(&style, &test_source(&features), &unit_bbox())
+            .unwrap();
         let green: Vec<(u32, u32)> = result
             .data
             .chunks(4)
@@ -1324,16 +1393,21 @@ mod tests {
         };
         let minor_layer = r##"{
             "id": "minor",
+            "type": "symbol",
+            "source": "test",
             "layout": { "text-field": "Bakersfield", "text-size": 18.0, "text-font": ["Test Sans"] }
         }"##;
         let major_layer = r##"{
             "id": "major",
+            "type": "symbol",
+            "source": "test",
             "layout": { "text-field": "Metropolis", "text-size": 24.0, "text-font": ["Test Sans"] }
         }"##;
         let features = vec![named_point("ignored", 0.5, 0.5)];
 
-        let alone = jung_style::parse_style(&format!(r#"{{"layers": [{minor_layer}]}}"#)).unwrap();
-        let placed_alone = renderer.place_labels(&alone, &features, &unit_bbox(), 0.0);
+        let alone = parse_style(&format!(r#"{{"layers": [{minor_layer}]}}"#)).unwrap();
+        let placed_alone =
+            renderer.place_labels(&alone, &test_source(&features), &unit_bbox(), 0.0);
         assert_eq!(
             placed_alone.len(),
             1,
@@ -1341,9 +1415,8 @@ mod tests {
         );
 
         let both =
-            jung_style::parse_style(&format!(r#"{{"layers": [{minor_layer}, {major_layer}]}}"#))
-                .unwrap();
-        let placements = renderer.place_labels(&both, &features, &unit_bbox(), 0.0);
+            parse_style(&format!(r#"{{"layers": [{minor_layer}, {major_layer}]}}"#)).unwrap();
+        let placements = renderer.place_labels(&both, &test_source(&features), &unit_bbox(), 0.0);
         let texts: Vec<&str> = placements.iter().map(|p| p.text.as_str()).collect();
         assert_eq!(texts, vec!["Metropolis"]);
     }
@@ -1354,9 +1427,11 @@ mod tests {
             eprintln!("skipping: no system font");
             return;
         };
-        let style = jung_style::parse_style(
+        let style = parse_style(
             r##"{"layers": [{
                 "id": "rivers",
+                "type": "symbol",
+                "source": "test",
                 "layout": { "text-field": "{name}", "text-size": 16.0, "text-font": ["Test Sans"] }
             }]}"##,
         )
@@ -1375,7 +1450,7 @@ mod tests {
             properties,
         }];
 
-        let placements = renderer.place_labels(&style, &features, &unit_bbox(), 0.0);
+        let placements = renderer.place_labels(&style, &test_source(&features), &unit_bbox(), 0.0);
         assert_eq!(placements.len(), 1);
         let LabelGeometry::AlongLine(chars) = &placements[0].geometry else {
             panic!("a line label follows the geometry");
@@ -1401,21 +1476,23 @@ mod tests {
     #[test]
     fn text_layer_without_a_font_renders_no_labels() {
         let renderer = Renderer::new(128, 128).unwrap();
-        let with_text = jung_style::parse_style(
-            r##"{"layers": [{
+        let circle_layer = r##"{
+            "id": "circles",
+            "type": "circle",
+            "source": "test",
+            "paint": { "circle-color": "#0000ff", "circle-radius": 3.0 }
+        }"##;
+        let with_text = parse_style(&format!(
+            r##"{{"layers": [{circle_layer}, {{
                 "id": "labels",
-                "paint": { "circle-color": "#0000ff", "circle-radius": 3.0, "text-color": "#00ff00" },
-                "layout": { "text-field": "{name}", "text-size": 20.0 }
-            }]}"##,
-        )
+                "type": "symbol",
+                "source": "test",
+                "paint": {{ "text-color": "#00ff00" }},
+                "layout": {{ "text-field": "{{name}}", "text-size": 20.0 }}
+            }}]}}"##
+        ))
         .unwrap();
-        let without_text = jung_style::parse_style(
-            r##"{"layers": [{
-                "id": "labels",
-                "paint": { "circle-color": "#0000ff", "circle-radius": 3.0 }
-            }]}"##,
-        )
-        .unwrap();
+        let without_text = parse_style(&format!(r#"{{"layers": [{circle_layer}]}}"#)).unwrap();
         let features = vec![named_point("Springfield", 0.5, 0.5)];
 
         assert_eq!(
@@ -1424,15 +1501,15 @@ mod tests {
         );
         assert!(
             renderer
-                .place_labels(&with_text, &features, &unit_bbox(), 0.0)
+                .place_labels(&with_text, &test_source(&features), &unit_bbox(), 0.0)
                 .is_empty()
         );
 
         let labelled = renderer
-            .render(&with_text, &features, &unit_bbox())
+            .render(&with_text, &test_source(&features), &unit_bbox())
             .unwrap();
         let plain = renderer
-            .render(&without_text, &features, &unit_bbox())
+            .render(&without_text, &test_source(&features), &unit_bbox())
             .unwrap();
         assert_eq!(labelled.data, plain.data, "no font, so no label pixels");
     }
@@ -1465,5 +1542,99 @@ mod tests {
         assert_eq!(priority_for_text_size(16.0), LabelPriority::Medium);
         assert_eq!(priority_for_text_size(10.0), LabelPriority::Low);
         assert_eq!(priority_for_text_size(6.0), LabelPriority::Optional);
+    }
+
+    fn unit_square() -> Feature {
+        Feature {
+            geometry: Geometry::Polygon {
+                exterior: [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]
+                    .map(|(x, y)| Point { x, y })
+                    .to_vec(),
+                holes: Vec::new(),
+            },
+            properties: HashMap::new(),
+        }
+    }
+
+    fn render_square(layers: &str, zoom: f64) -> PixelBuffer {
+        let style = parse_style(&format!(r#"{{"layers": [{layers}]}}"#)).unwrap();
+        Renderer::new(32, 32)
+            .unwrap()
+            .render_at_zoom(&style, &test_source(&[unit_square()]), &unit_bbox(), zoom)
+            .unwrap()
+    }
+
+    #[test]
+    fn fill_opacity_multiplies_the_alpha_of_the_fill_color() {
+        let layer = |color: &str, opacity: &str| {
+            format!(
+                r#"{{"id": "fill", "type": "fill", "source": "test",
+                    "paint": {{"fill-color": "{color}", "fill-opacity": {opacity}}}}}"#
+            )
+        };
+        let fading = r#"["interpolate", ["linear"], ["zoom"], 0, 0, 10, 1]"#;
+        for (layer, zoom, alpha) in [
+            (layer("#0000ff", "0.5"), 0.0, 128),
+            (layer("rgba(0, 0, 255, 0.5)", "1"), 0.0, 128),
+            (layer("rgba(0, 0, 255, 0.5)", "0.5"), 0.0, 64),
+            (layer("#0000ff", fading), 2.0, 51),
+        ] {
+            let drawn = render_square(&layer, zoom);
+            assert_eq!(pixel(&drawn, 16, 16), [0, 0, 255, alpha], "{layer}");
+        }
+    }
+
+    #[test]
+    fn a_translucent_fill_blends_over_the_layer_below() {
+        let drawn = render_square(
+            r##"{"id": "ground", "type": "background", "paint": {"background-color": "#ff0000"}},
+                {"id": "fill", "type": "fill", "source": "test",
+                 "paint": {"fill-color": "#0000ff", "fill-opacity": 0.5}}"##,
+            0.0,
+        );
+        assert_eq!(pixel(&drawn, 16, 16), [127, 0, 128, 255]);
+    }
+
+    #[test]
+    fn a_layer_draws_only_what_matches_its_type_and_source() {
+        let line = r##"{"id": "outline", "type": "line", "source": "test",
+            "paint": {"line-color": "#00ff00", "line-width": 4}}"##;
+        let outlined = render_square(line, 0.0);
+        assert_eq!(pixel(&outlined, 0, 16), [0, 255, 0, 255]);
+        assert_eq!(pixel(&outlined, 16, 16), [0, 0, 0, 0]);
+
+        for unmatched in [
+            r##"{"id": "a", "type": "circle", "source": "test"}"##,
+            r##"{"id": "a", "type": "fill", "source": "other", "paint": {"fill-color": "red"}}"##,
+            r##"{"id": "a", "type": "fill", "source": "test", "source-layer": "water",
+                "paint": {"fill-color": "red"}}"##,
+            r##"{"id": "a", "type": "fill", "source": "test", "filter": ["has", "kind"],
+                "paint": {"fill-color": "red"}}"##,
+        ] {
+            let drawn = render_square(unmatched, 0.0);
+            assert!(drawn.data.iter().all(|byte| *byte == 0), "{unmatched}");
+        }
+    }
+
+    #[test]
+    fn dash_lengths_are_multiples_of_the_line_width() {
+        let style = parse_style(
+            r##"{"layers": [{"id": "dashes", "type": "line", "source": "test",
+                "paint": {"line-color": "#ff0000", "line-width": 4, "line-dasharray": [2, 1]}}]}"##,
+        )
+        .unwrap();
+        let features = [Feature {
+            geometry: Geometry::LineString(vec![
+                Point { x: 0.0, y: 0.5 },
+                Point { x: 1.0, y: 0.5 },
+            ]),
+            properties: HashMap::new(),
+        }];
+        let drawn = Renderer::new(24, 24)
+            .unwrap()
+            .render(&style, &test_source(&features), &unit_bbox())
+            .unwrap();
+        let red = [4, 10, 16, 22].map(|x| pixel(&drawn, x, 12)[0]);
+        assert_eq!(red, [255, 0, 255, 0]);
     }
 }

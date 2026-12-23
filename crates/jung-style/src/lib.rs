@@ -6,17 +6,18 @@
 //! that the rendering engine (`jung-core`) consumes.
 
 pub mod expr;
+mod filter;
 pub mod functions;
 mod parse;
 
-pub use parse::{Color, IconAnchor, Layer, LineCap, LineJoin, Style, StyleError, parse_style};
-
-pub use expr::{
-    EvalContext, ExprValue, Expression, Interpolation, PropertyValue, StyleValue, evaluate,
-    parse_expression, properties_from_json, resolve_color, resolve_f32,
+pub use filter::parse_filter;
+pub use parse::{
+    Color, IconAnchor, Layer, LayerType, LineCap, LineJoin, Style, StyleError, parse_css_color,
+    parse_style,
 };
 
-/// Public color parser for use by the expression evaluator.
-pub fn parse_css_color_pub(s: &str) -> Option<Color> {
-    parse::parse_css_color_pub(s)
-}
+pub use expr::{
+    EvalContext, ExprValue, Expression, ExpressionError, FeatureProperties, Interpolation,
+    PropertyValue, StyleValue, evaluate, parse_expression, properties_from_json, resolve_color,
+    resolve_f32,
+};

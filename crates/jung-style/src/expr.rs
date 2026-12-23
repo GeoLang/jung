@@ -1,6 +1,12 @@
 use crate::Color;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
+use thiserror::Error;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct ExpressionError(pub String);
 
 /// Runtime value produced by expression evaluation.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +34,13 @@ impl ExprValue {
         }
     }
 
+    pub fn as_array(&self) -> Option<&[ExprValue]> {
+        match self {
+            ExprValue::Array(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
     pub fn as_bool(&self) -> Option<bool> {
         match self {
             ExprValue::Boolean(b) => Some(*b),
@@ -38,7 +51,7 @@ impl ExprValue {
     pub fn as_color(&self) -> Option<Color> {
         match self {
             ExprValue::Color(c) => Some(*c),
-            ExprValue::String(s) => crate::parse_css_color_pub(s),
+            ExprValue::String(s) => crate::parse_css_color(s),
             _ => None,
         }
     }
@@ -55,11 +68,37 @@ impl ExprValue {
     }
 }
 
+pub trait FeatureProperties {
+    fn property(&self, name: &str) -> Option<ExprValue>;
+}
+
+impl FeatureProperties for HashMap<String, PropertyValue> {
+    fn property(&self, name: &str) -> Option<ExprValue> {
+        self.get(name).map(PropertyValue::to_expr_value)
+    }
+}
+
+impl FeatureProperties for () {
+    fn property(&self, _name: &str) -> Option<ExprValue> {
+        None
+    }
+}
+
 /// Context passed to expression evaluation.
 pub struct EvalContext<'a> {
-    pub properties: &'a HashMap<String, PropertyValue>,
+    pub properties: &'a dyn FeatureProperties,
     pub zoom: f64,
     pub geometry_type: &'a str,
+}
+
+impl EvalContext<'static> {
+    pub fn without_feature(zoom: f64) -> Self {
+        Self {
+            properties: &(),
+            zoom,
+            geometry_type: "",
+        }
+    }
 }
 
 /// Property values from features (mirrors jung-core's PropertyValue).
@@ -146,6 +185,32 @@ impl StyleValue<String> {
     }
 }
 
+impl StyleValue<Vec<f32>> {
+    pub fn resolve(&self, ctx: &EvalContext) -> Option<Vec<f32>> {
+        match self {
+            StyleValue::Literal(numbers) => Some(numbers.clone()),
+            StyleValue::Expression(expr) => evaluate(expr, ctx)
+                .as_array()?
+                .iter()
+                .map(|entry| entry.as_number().map(|number| number as f32))
+                .collect(),
+        }
+    }
+}
+
+impl StyleValue<Vec<String>> {
+    pub fn resolve(&self, ctx: &EvalContext) -> Option<Vec<String>> {
+        match self {
+            StyleValue::Literal(strings) => Some(strings.clone()),
+            StyleValue::Expression(expr) => evaluate(expr, ctx)
+                .as_array()?
+                .iter()
+                .map(|entry| entry.as_string().map(str::to_string))
+                .collect(),
+        }
+    }
+}
+
 pub fn resolve_color(value: &Option<StyleValue<Color>>, ctx: &EvalContext) -> Option<Color> {
     value
         .as_ref()
@@ -168,7 +233,6 @@ pub enum Expression {
     Get(String),
     Has(String),
     GeometryType,
-    Id,
 
     // Zoom
     Zoom,
@@ -180,6 +244,8 @@ pub enum Expression {
     Gte(Box<Expression>, Box<Expression>),
     Lt(Box<Expression>, Box<Expression>),
     Lte(Box<Expression>, Box<Expression>),
+
+    In(Box<Expression>, Box<Expression>),
 
     // Logical
     All(Vec<Expression>),
@@ -203,6 +269,8 @@ pub enum Expression {
     Concat(Vec<Expression>),
     Upcase(Box<Expression>),
     Downcase(Box<Expression>),
+    Length(Box<Expression>),
+    IsSupportedScript(Box<Expression>),
 
     // Control flow
     Case(Vec<(Expression, Expression)>, Box<Expression>),
@@ -247,44 +315,53 @@ pub fn evaluate(expr: &Expression, ctx: &EvalContext) -> ExprValue {
     match expr {
         Expression::Literal(v) => v.clone(),
 
-        Expression::Get(key) => ctx
-            .properties
-            .get(key)
-            .map(|v| v.to_expr_value())
-            .unwrap_or(ExprValue::Null),
+        Expression::Get(key) => ctx.properties.property(key).unwrap_or(ExprValue::Null),
 
-        Expression::Has(key) => ExprValue::Boolean(ctx.properties.contains_key(key)),
+        Expression::Has(key) => ExprValue::Boolean(ctx.properties.property(key).is_some()),
 
         Expression::GeometryType => ExprValue::String(ctx.geometry_type.to_string()),
-
-        Expression::Id => ExprValue::Null,
 
         Expression::Zoom => ExprValue::Number(ctx.zoom),
 
         // Comparison operators
-        Expression::Eq(a, b) => ExprValue::Boolean(evaluate(a, ctx) == evaluate(b, ctx)),
-        Expression::Neq(a, b) => ExprValue::Boolean(evaluate(a, ctx) != evaluate(b, ctx)),
+        Expression::Eq(a, b) => {
+            ExprValue::Boolean(evaluate_operand(a, ctx) == evaluate_operand(b, ctx))
+        }
+        Expression::Neq(a, b) => {
+            ExprValue::Boolean(evaluate_operand(a, ctx) != evaluate_operand(b, ctx))
+        }
         Expression::Gt(a, b) => {
-            let (va, vb) = (evaluate(a, ctx), evaluate(b, ctx));
+            let (va, vb) = (evaluate_operand(a, ctx), evaluate_operand(b, ctx));
             ExprValue::Boolean(compare_values(&va, &vb) == Some(std::cmp::Ordering::Greater))
         }
         Expression::Gte(a, b) => {
-            let (va, vb) = (evaluate(a, ctx), evaluate(b, ctx));
+            let (va, vb) = (evaluate_operand(a, ctx), evaluate_operand(b, ctx));
             ExprValue::Boolean(matches!(
                 compare_values(&va, &vb),
                 Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
             ))
         }
         Expression::Lt(a, b) => {
-            let (va, vb) = (evaluate(a, ctx), evaluate(b, ctx));
+            let (va, vb) = (evaluate_operand(a, ctx), evaluate_operand(b, ctx));
             ExprValue::Boolean(compare_values(&va, &vb) == Some(std::cmp::Ordering::Less))
         }
         Expression::Lte(a, b) => {
-            let (va, vb) = (evaluate(a, ctx), evaluate(b, ctx));
+            let (va, vb) = (evaluate_operand(a, ctx), evaluate_operand(b, ctx));
             ExprValue::Boolean(matches!(
                 compare_values(&va, &vb),
                 Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
             ))
+        }
+
+        Expression::In(needle, haystack) => {
+            let needle = evaluate_operand(needle, ctx);
+            ExprValue::Boolean(match evaluate_operand(haystack, ctx).as_ref() {
+                ExprValue::Array(entries) => entries.contains(&needle),
+                ExprValue::String(text) => {
+                    needle.as_string().is_some_and(|part| text.contains(part))
+                }
+                _ => false,
+            })
         }
 
         // Logical
@@ -373,6 +450,16 @@ pub fn evaluate(expr: &Expression, ctx: &EvalContext) -> ExprValue {
         Expression::Downcase(e) => {
             ExprValue::String(value_to_string(&evaluate(e, ctx)).to_lowercase())
         }
+        Expression::Length(e) => match evaluate_operand(e, ctx).as_ref() {
+            ExprValue::String(text) => ExprValue::Number(text.chars().count() as f64),
+            ExprValue::Array(entries) => ExprValue::Number(entries.len() as f64),
+            _ => ExprValue::Null,
+        },
+        Expression::IsSupportedScript(e) => ExprValue::Boolean(
+            !value_to_string(&evaluate_operand(e, ctx))
+                .chars()
+                .any(needs_text_shaping),
+        ),
 
         // Control flow
         Expression::Case(branches, fallback) => {
@@ -388,9 +475,9 @@ pub fn evaluate(expr: &Expression, ctx: &EvalContext) -> ExprValue {
             cases,
             fallback,
         } => {
-            let input_val = evaluate(input, ctx);
+            let input_val = evaluate_operand(input, ctx);
             for (match_val, result) in cases {
-                if input_val == *match_val {
+                if *input_val == *match_val {
                     return evaluate(result, ctx);
                 }
             }
@@ -442,6 +529,30 @@ pub fn evaluate(expr: &Expression, ctx: &EvalContext) -> ExprValue {
             .as_color()
             .map_or(ExprValue::Null, ExprValue::Color),
     }
+}
+
+fn evaluate_operand<'a>(expr: &'a Expression, ctx: &EvalContext) -> Cow<'a, ExprValue> {
+    match expr {
+        Expression::Literal(value) => Cow::Borrowed(value),
+        _ => Cow::Owned(evaluate(expr, ctx)),
+    }
+}
+
+const SHAPED_SCRIPTS: [std::ops::RangeInclusive<char>; 6] = [
+    // unicode has the right-to-left scripts in these three ranges
+    '\u{0590}'..='\u{08FF}',
+    '\u{FB1D}'..='\u{FDFF}',
+    '\u{FE70}'..='\u{FEFF}',
+    // unicode has the indic, tibetan, myanmar and khmer scripts here
+    '\u{0900}'..='\u{0DFF}',
+    '\u{0F00}'..='\u{109F}',
+    '\u{1780}'..='\u{17FF}',
+];
+
+fn needs_text_shaping(character: char) -> bool {
+    SHAPED_SCRIPTS
+        .iter()
+        .any(|script| script.contains(&character))
 }
 
 fn compare_values(a: &ExprValue, b: &ExprValue) -> Option<std::cmp::Ordering> {
@@ -592,304 +703,415 @@ fn bezier_derivative(t: f64, p1: f64, p2: f64) -> f64 {
 }
 
 /// Parse a JSON value into an Expression.
-pub fn parse_expression(value: &Value) -> Option<Expression> {
+pub fn parse_expression(value: &Value) -> Result<Expression, ExpressionError> {
     match value {
-        Value::Null => Some(Expression::Literal(ExprValue::Null)),
-        Value::Bool(b) => Some(Expression::Literal(ExprValue::Boolean(*b))),
-        Value::Number(n) => Some(Expression::Literal(ExprValue::Number(n.as_f64()?))),
-        Value::String(s) => Some(Expression::Literal(ExprValue::String(s.clone()))),
         Value::Array(arr) => parse_array_expression(arr),
-        Value::Object(_) => None,
+        _ => Ok(Expression::Literal(literal_value(value)?)),
     }
 }
 
-fn parse_array_expression(arr: &[Value]) -> Option<Expression> {
-    let op = arr.first()?.as_str()?;
+fn parse_array_expression(arr: &[Value]) -> Result<Expression, ExpressionError> {
+    let op = arr
+        .first()
+        .and_then(Value::as_str)
+        .ok_or_else(|| ExpressionError(format!("{} has no operator", json_text(arr))))?;
 
-    match op {
-        "get" => {
-            let key = arr.get(1)?.as_str()?;
-            Some(Expression::Get(key.to_string()))
+    Ok(match op {
+        "get" => Expression::Get(property_name(arr)?),
+        "has" => Expression::Has(property_name(arr)?),
+        "geometry-type" => {
+            let [] = arguments(arr)?;
+            Expression::GeometryType
         }
-        "has" => {
-            let key = arr.get(1)?.as_str()?;
-            Some(Expression::Has(key.to_string()))
+        "zoom" => {
+            let [] = arguments(arr)?;
+            Expression::Zoom
         }
-        "geometry-type" => Some(Expression::GeometryType),
-        "id" => Some(Expression::Id),
-        "zoom" => Some(Expression::Zoom),
 
         "==" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Eq(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Eq(a, b)
         }
         "!=" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Neq(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Neq(a, b)
         }
         ">" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Gt(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Gt(a, b)
         }
         ">=" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Gte(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Gte(a, b)
         }
         "<" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Lt(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Lt(a, b)
         }
         "<=" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Lte(Box::new(a), Box::new(b)))
+            let [a, b] = operands(arr)?;
+            Expression::Lte(a, b)
+        }
+        "in" => {
+            let [needle, haystack] = operands(arr)?;
+            Expression::In(needle, haystack)
         }
 
-        "all" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::All(exprs?))
-        }
-        "any" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Any(exprs?))
-        }
+        "all" => Expression::All(all_arguments(arr)?),
+        "any" => Expression::Any(all_arguments(arr)?),
         "!" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Not(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Not(e)
         }
 
-        "+" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Add(exprs?))
-        }
-        "*" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Mul(exprs?))
+        "+" => Expression::Add(all_arguments(arr)?),
+        "*" => Expression::Mul(all_arguments(arr)?),
+        "-" if arr.len() == 2 => {
+            let [e] = arguments(arr)?;
+            Expression::Sub(Box::new(Expression::Literal(ExprValue::Number(0.0))), e)
         }
         "-" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Sub(Box::new(a), Box::new(b)))
+            let [a, b] = arguments(arr)?;
+            Expression::Sub(a, b)
         }
         "/" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Div(Box::new(a), Box::new(b)))
+            let [a, b] = arguments(arr)?;
+            Expression::Div(a, b)
         }
         "%" => {
-            let a = parse_expression(arr.get(1)?)?;
-            let b = parse_expression(arr.get(2)?)?;
-            Some(Expression::Mod(Box::new(a), Box::new(b)))
+            let [a, b] = arguments(arr)?;
+            Expression::Mod(a, b)
         }
-        "min" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Min(exprs?))
-        }
-        "max" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Max(exprs?))
-        }
+        "min" => Expression::Min(all_arguments(arr)?),
+        "max" => Expression::Max(all_arguments(arr)?),
         "abs" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Abs(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Abs(e)
         }
         "floor" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Floor(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Floor(e)
         }
         "ceil" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Ceil(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Ceil(e)
         }
         "round" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Round(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Round(e)
         }
 
-        "concat" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Concat(exprs?))
-        }
+        "concat" => Expression::Concat(all_arguments(arr)?),
+        // mapbox gl puts a font, scale or color object after each text section
+        "format" => Expression::Concat(
+            arr[1..]
+                .iter()
+                .filter(|section| !section.is_object())
+                .map(parse_expression)
+                .collect::<Result<_, _>>()?,
+        ),
         "upcase" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Upcase(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Upcase(e)
         }
         "downcase" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::Downcase(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::Downcase(e)
+        }
+        "length" => {
+            let [e] = arguments(arr)?;
+            Expression::Length(e)
+        }
+        "is-supported-script" => {
+            let [e] = arguments(arr)?;
+            Expression::IsSupportedScript(e)
         }
 
-        "case" => parse_case_expression(arr),
-        "match" => parse_match_expression(arr),
-        "coalesce" => {
-            let exprs: Option<Vec<_>> = arr[1..].iter().map(parse_expression).collect();
-            Some(Expression::Coalesce(exprs?))
-        }
+        "case" => parse_case_expression(arr)?,
+        "match" => parse_match_expression(arr)?,
+        "coalesce" => Expression::Coalesce(all_arguments(arr)?),
 
-        "interpolate" => parse_interpolate_expression(arr),
-        "step" => parse_step_expression(arr),
+        "interpolate" => parse_interpolate_expression(arr)?,
+        "step" => parse_step_expression(arr)?,
 
         "to-number" | "number" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::ToNumber(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::ToNumber(e)
         }
         "to-string" | "string" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::ToString(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::ToString(e)
         }
         "to-boolean" | "boolean" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::ToBoolean(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::ToBoolean(e)
         }
         "to-color" | "to-rgba" => {
-            let e = parse_expression(arr.get(1)?)?;
-            Some(Expression::ToColor(Box::new(e)))
+            let [e] = arguments(arr)?;
+            Expression::ToColor(e)
         }
 
-        "literal" => {
-            // ["literal", value] — pass through as-is
-            let val = arr.get(1)?;
-            match val {
-                Value::Array(items) => {
-                    let exprs: Option<Vec<_>> = items
-                        .iter()
-                        .map(|v| match v {
-                            Value::Number(n) => Some(ExprValue::Number(n.as_f64()?)),
-                            Value::String(s) => Some(ExprValue::String(s.clone())),
-                            Value::Bool(b) => Some(ExprValue::Boolean(*b)),
-                            _ => Some(ExprValue::Null),
-                        })
-                        .collect();
-                    Some(Expression::Literal(ExprValue::Array(exprs?)))
-                }
-                _ => parse_expression(val),
-            }
-        }
+        "literal" => match &arr[1..] {
+            [Value::Array(entries)] => Expression::Literal(literal_array(entries)?),
+            [value] => Expression::Literal(literal_value(value)?),
+            _ => return Err(malformed(arr)),
+        },
 
-        _ => None,
+        _ => {
+            return Err(ExpressionError(format!(
+                "expression operator \"{op}\" is not supported"
+            )));
+        }
+    })
+}
+
+fn json_text(arr: &[Value]) -> String {
+    Value::Array(arr.to_vec()).to_string()
+}
+
+fn malformed(arr: &[Value]) -> ExpressionError {
+    ExpressionError(format!("{} is malformed", json_text(arr)))
+}
+
+fn property_name(arr: &[Value]) -> Result<String, ExpressionError> {
+    match &arr[1..] {
+        [Value::String(name)] => Ok(name.clone()),
+        _ => Err(malformed(arr)),
     }
 }
 
-fn parse_case_expression(arr: &[Value]) -> Option<Expression> {
+fn all_arguments(arr: &[Value]) -> Result<Vec<Expression>, ExpressionError> {
+    arr[1..].iter().map(parse_expression).collect()
+}
+
+fn arguments<const COUNT: usize>(
+    arr: &[Value],
+) -> Result<[Box<Expression>; COUNT], ExpressionError> {
+    let parsed: Vec<Box<Expression>> = all_arguments(arr)?.into_iter().map(Box::new).collect();
+    parsed.try_into().map_err(|parsed: Vec<_>| {
+        ExpressionError(format!(
+            "{} has {} arguments, not {COUNT}",
+            json_text(arr),
+            parsed.len()
+        ))
+    })
+}
+
+fn operands(arr: &[Value]) -> Result<[Box<Expression>; 2], ExpressionError> {
+    // mapbox gl compares two constants in a legacy filter nested in an expression
+    if arr.len() == 3 && !arr[1].is_array() && !arr[2].is_array() {
+        return Err(ExpressionError(format!(
+            "{} compares two constants, use [\"get\", property]",
+            json_text(arr)
+        )));
+    }
+    arguments(arr)
+}
+
+fn parse_case_expression(arr: &[Value]) -> Result<Expression, ExpressionError> {
     // ["case", cond1, result1, cond2, result2, ..., fallback]
-    if arr.len() < 4 {
-        return None;
+    let [_, branches @ .., fallback] = arr else {
+        return Err(malformed(arr));
+    };
+    let (branches, []) = branches.as_chunks::<2>() else {
+        return Err(malformed(arr));
+    };
+    if branches.is_empty() {
+        return Err(malformed(arr));
     }
-    let mut branches = Vec::new();
-    let mut i = 1;
-    while i + 2 < arr.len() {
-        let cond = parse_expression(&arr[i])?;
-        let result = parse_expression(&arr[i + 1])?;
-        branches.push((cond, result));
-        i += 2;
-    }
-    let fallback = parse_expression(&arr[arr.len() - 1])?;
-    Some(Expression::Case(branches, Box::new(fallback)))
+    let branches = branches
+        .iter()
+        .map(|[condition, result]| Ok((parse_expression(condition)?, parse_expression(result)?)))
+        .collect::<Result<_, ExpressionError>>()?;
+    Ok(Expression::Case(
+        branches,
+        Box::new(parse_expression(fallback)?),
+    ))
 }
 
-fn parse_match_expression(arr: &[Value]) -> Option<Expression> {
-    // ["match", input, val1, out1, val2, out2, ..., fallback]
-    if arr.len() < 5 {
-        return None;
+fn parse_match_expression(arr: &[Value]) -> Result<Expression, ExpressionError> {
+    // ["match", input, label1, out1, label2, out2, ..., fallback]
+    let [_, input, pairs @ .., fallback] = arr else {
+        return Err(malformed(arr));
+    };
+    let (pairs, []) = pairs.as_chunks::<2>() else {
+        return Err(malformed(arr));
+    };
+    if pairs.is_empty() {
+        return Err(malformed(arr));
     }
-    let input = parse_expression(&arr[1])?;
     let mut cases = Vec::new();
-    let mut i = 2;
-    while i + 2 < arr.len() {
-        let match_val = json_to_expr_value(&arr[i])?;
-        let result = parse_expression(&arr[i + 1])?;
-        cases.push((match_val, result));
-        i += 2;
+    for [label, output] in pairs {
+        let output = parse_expression(output)?;
+        let labels = match label {
+            Value::Array(labels) => labels.as_slice(),
+            _ => std::slice::from_ref(label),
+        };
+        for label in labels {
+            cases.push((literal_value(label)?, output.clone()));
+        }
     }
-    let fallback = parse_expression(&arr[arr.len() - 1])?;
-    Some(Expression::Match {
-        input: Box::new(input),
+    Ok(Expression::Match {
+        input: Box::new(parse_expression(input)?),
         cases,
-        fallback: Box::new(fallback),
+        fallback: Box::new(parse_expression(fallback)?),
     })
 }
 
-fn parse_interpolate_expression(arr: &[Value]) -> Option<Expression> {
+fn parse_interpolate_expression(arr: &[Value]) -> Result<Expression, ExpressionError> {
     // ["interpolate", interpolation, input, stop1, val1, stop2, val2, ...]
-    if arr.len() < 6 {
-        return None;
+    let [_, interpolation, input, stops @ ..] = arr else {
+        return Err(malformed(arr));
+    };
+    let stops = parse_stops(stops, arr)?;
+    if stops.is_empty() {
+        return Err(malformed(arr));
     }
-    let interpolation = parse_interpolation_type(&arr[1])?;
-    let input = parse_expression(&arr[2])?;
-
-    let mut stops = Vec::new();
-    let mut i = 3;
-    while i + 1 < arr.len() {
-        let stop_val = arr[i].as_f64()?;
-        let expr = parse_expression(&arr[i + 1])?;
-        stops.push((stop_val, expr));
-        i += 2;
-    }
-
-    Some(Expression::Interpolate {
-        interpolation,
-        input: Box::new(input),
+    Ok(Expression::Interpolate {
+        interpolation: parse_interpolation_type(interpolation)?,
+        input: Box::new(parse_expression(input)?),
         stops,
     })
 }
 
-fn parse_step_expression(arr: &[Value]) -> Option<Expression> {
+fn parse_step_expression(arr: &[Value]) -> Result<Expression, ExpressionError> {
     // ["step", input, default, stop1, val1, stop2, val2, ...]
-    if arr.len() < 4 {
-        return None;
-    }
-    let input = parse_expression(&arr[1])?;
-    let default = parse_expression(&arr[2])?;
+    let [_, input, default, stops @ ..] = arr else {
+        return Err(malformed(arr));
+    };
+    Ok(Expression::Step {
+        input: Box::new(parse_expression(input)?),
+        default: Box::new(parse_expression(default)?),
+        stops: parse_stops(stops, arr)?,
+    })
+}
 
-    let mut stops = Vec::new();
-    let mut i = 3;
-    while i + 1 < arr.len() {
-        let stop_val = arr[i].as_f64()?;
-        let expr = parse_expression(&arr[i + 1])?;
-        stops.push((stop_val, expr));
-        i += 2;
+fn parse_stops(pairs: &[Value], arr: &[Value]) -> Result<Vec<(f64, Expression)>, ExpressionError> {
+    let (pairs, []) = pairs.as_chunks::<2>() else {
+        return Err(malformed(arr));
+    };
+    let stops = pairs
+        .iter()
+        .map(|[input, output]| {
+            let input = input.as_f64().ok_or_else(|| malformed(arr))?;
+            Ok((input, parse_expression(output)?))
+        })
+        .collect::<Result<Vec<_>, ExpressionError>>()?;
+    require_ascending(&stops)?;
+    Ok(stops)
+}
+
+fn require_ascending(stops: &[(f64, Expression)]) -> Result<(), ExpressionError> {
+    if stops.is_sorted_by(|(a, _), (b, _)| a < b) {
+        return Ok(());
+    }
+    let inputs: Vec<f64> = stops.iter().map(|(input, _)| *input).collect();
+    Err(ExpressionError(format!(
+        "stops {inputs:?} are not in ascending order"
+    )))
+}
+
+fn parse_interpolation_type(value: &Value) -> Result<Interpolation, ExpressionError> {
+    let parts = value.as_array().map(Vec::as_slice).unwrap_or_default();
+    let numbers: Vec<f64> = parts.iter().skip(1).filter_map(Value::as_f64).collect();
+    match (parts.first().and_then(Value::as_str), numbers.as_slice()) {
+        (Some("linear"), []) => Ok(Interpolation::Linear),
+        (Some("exponential"), [base]) => Ok(Interpolation::Exponential(*base)),
+        (Some("cubic-bezier"), [x1, y1, x2, y2]) => {
+            Ok(Interpolation::CubicBezier(*x1, *y1, *x2, *y2))
+        }
+        _ => Err(ExpressionError(format!(
+            "interpolation {value} is not supported"
+        ))),
+    }
+}
+
+pub(crate) fn parse_zoom_function(
+    function: &serde_json::Map<String, Value>,
+    interpolates: bool,
+) -> Result<Expression, ExpressionError> {
+    if function.contains_key("property") {
+        return Err(ExpressionError(
+            "a function of a property is not supported".to_string(),
+        ));
+    }
+    let malformed = || {
+        ExpressionError(format!(
+            "function {} is malformed",
+            Value::from(function.clone())
+        ))
+    };
+
+    let mut stops = function
+        .get("stops")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?
+        .iter()
+        .map(|stop| {
+            let [zoom, value] = stop.as_array().ok_or_else(malformed)?.as_slice() else {
+                return Err(malformed());
+            };
+            let value = match value {
+                Value::Array(entries) => literal_array(entries)?,
+                _ => literal_value(value)?,
+            };
+            Ok((
+                zoom.as_f64().ok_or_else(malformed)?,
+                Expression::Literal(value),
+            ))
+        })
+        .collect::<Result<Vec<_>, ExpressionError>>()?;
+    require_ascending(&stops)?;
+    if stops.is_empty() {
+        return Err(malformed());
     }
 
-    Some(Expression::Step {
-        input: Box::new(input),
-        default: Box::new(default),
+    let interpolates = match function.get("type").map(Value::as_str) {
+        None => interpolates,
+        Some(Some("exponential")) => true,
+        Some(Some("interval")) => false,
+        Some(_) => return Err(malformed()),
+    };
+    if interpolates {
+        let base = match function.get("base") {
+            None => 1.0,
+            Some(base) => base.as_f64().ok_or_else(malformed)?,
+        };
+        return Ok(Expression::Interpolate {
+            interpolation: Interpolation::Exponential(base),
+            input: Box::new(Expression::Zoom),
+            stops,
+        });
+    }
+    let (_, first) = stops.remove(0);
+    Ok(Expression::Step {
+        input: Box::new(Expression::Zoom),
+        default: Box::new(first),
         stops,
     })
 }
 
-fn parse_interpolation_type(value: &Value) -> Option<Interpolation> {
-    let arr = value.as_array()?;
-    let kind = arr.first()?.as_str()?;
-    match kind {
-        "linear" => Some(Interpolation::Linear),
-        "exponential" => {
-            let base = arr.get(1)?.as_f64()?;
-            Some(Interpolation::Exponential(base))
-        }
-        "cubic-bezier" => {
-            let x1 = arr.get(1)?.as_f64()?;
-            let y1 = arr.get(2)?.as_f64()?;
-            let x2 = arr.get(3)?.as_f64()?;
-            let y2 = arr.get(4)?.as_f64()?;
-            Some(Interpolation::CubicBezier(x1, y1, x2, y2))
-        }
-        _ => None,
+pub(crate) fn literal_value(value: &Value) -> Result<ExprValue, ExpressionError> {
+    match value {
+        Value::Null => Ok(ExprValue::Null),
+        Value::Bool(b) => Ok(ExprValue::Boolean(*b)),
+        Value::Number(n) => n
+            .as_f64()
+            .map(ExprValue::Number)
+            .ok_or_else(|| ExpressionError(format!("{n} is out of range"))),
+        Value::String(s) => Ok(ExprValue::String(s.clone())),
+        Value::Array(_) | Value::Object(_) => Err(ExpressionError(format!(
+            "{value} is not a string, number or boolean"
+        ))),
     }
 }
 
-fn json_to_expr_value(value: &Value) -> Option<ExprValue> {
-    match value {
-        Value::Null => Some(ExprValue::Null),
-        Value::Bool(b) => Some(ExprValue::Boolean(*b)),
-        Value::Number(n) => Some(ExprValue::Number(n.as_f64()?)),
-        Value::String(s) => Some(ExprValue::String(s.clone())),
-        _ => None,
-    }
+pub(crate) fn literal_array(entries: &[Value]) -> Result<ExprValue, ExpressionError> {
+    entries
+        .iter()
+        .map(literal_value)
+        .collect::<Result<_, _>>()
+        .map(ExprValue::Array)
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //! Allows browser-side rendering of styled geospatial features.
 
 use jung_core::geojson::parse_geojson_geometry;
-use jung_core::geometry::Feature;
+use jung_core::geometry::{Feature, SourceFeatures};
 use jung_core::renderer::{BBox, Renderer};
 use jung_core::text::{FontFace, FontSet};
 use jung_style::{parse_style, properties_from_json};
@@ -86,8 +86,20 @@ impl WasmRenderer {
             .map_err(|e| format!("Renderer error: {e}"))?
             .with_fonts(self.fonts.clone());
 
+        let source = style
+            .only_source()
+            .map_err(|e| format!("Style error: {e}"))?;
+        let sources: Vec<SourceFeatures> = source
+            .map(|source| SourceFeatures {
+                source,
+                source_layer: None,
+                features: &features,
+            })
+            .into_iter()
+            .collect();
+
         let buffer = renderer
-            .render(&style, &features, &bbox)
+            .render(&style, &sources, &bbox)
             .map_err(|e| format!("Render error: {e}"))?;
 
         Ok(buffer.data)
@@ -137,6 +149,8 @@ mod tests {
     /// A style whose one layer draws nothing but green label text.
     const GREEN_LABEL_STYLE: &str = r##"{"layers": [{
         "id": "labels",
+        "type": "symbol",
+        "source": "test",
         "paint": { "text-color": "#00ff00" },
         "layout": { "text-field": "Springfield", "text-size": 24.0, "text-font": ["Test Sans"] }
     }]}"##;
@@ -144,6 +158,8 @@ mod tests {
     /// The same layer, labelling each feature with its own `name`.
     const GREEN_TOKEN_STYLE: &str = r##"{"layers": [{
         "id": "labels",
+        "type": "symbol",
+        "source": "test",
         "paint": { "text-color": "#00ff00" },
         "layout": { "text-field": "{name}", "text-size": 24.0, "text-font": ["Test Sans"] }
     }]}"##;
@@ -170,11 +186,12 @@ mod tests {
         ]
     }"#;
 
-    /// One layer that strokes lines and fills polygons, no text.
-    const GREEN_GEOMETRY_STYLE: &str = r##"{"layers": [{
-        "id": "geometry",
-        "paint": { "fill-color": "#00ff00", "line-color": "#00ff00", "line-width": 2.0 }
-    }]}"##;
+    /// One layer fills polygons and one strokes lines, no text.
+    const GREEN_GEOMETRY_STYLE: &str = r##"{"layers": [
+        { "id": "fills", "type": "fill", "source": "test", "paint": { "fill-color": "#00ff00" } },
+        { "id": "lines", "type": "line", "source": "test",
+          "paint": { "line-color": "#00ff00", "line-width": 2.0 } }
+    ]}"##;
 
     const DIAGONAL_LINE: &str = r#"{
         "type": "FeatureCollection",

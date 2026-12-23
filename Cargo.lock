@@ -572,6 +572,7 @@ dependencies = [
 name = "jung-style"
 version = "0.2.0"
 dependencies = [
+ "color",
  "serde",
  "serde_json",
  "thiserror",

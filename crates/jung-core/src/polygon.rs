@@ -1,25 +1,19 @@
 use crate::geometry::Point;
-use crate::line::{LineParams, render_line};
 use crate::renderer::{BBox, PixelBuffer};
-use jung_style::{Color, EvalContext, Layer, LineCap, resolve_color, resolve_f32};
+use jung_style::Color;
 
-/// Render a filled polygon (exterior ring with optional holes).
-#[allow(clippy::too_many_arguments)]
-pub fn render_polygon(
+/// Fill a polygon (exterior ring with optional holes).
+pub fn fill_polygon(
     buffer: &mut PixelBuffer,
     exterior: &[Point],
     holes: &[Vec<Point>],
     bbox: &BBox,
-    canvas_width: u32,
-    canvas_height: u32,
-    layer: &Layer,
-    ctx: &EvalContext,
+    color: Color,
 ) {
-    if exterior.len() < 3 {
+    if exterior.len() < 3 || color.a == 0 {
         return;
     }
-
-    let fill_color = resolve_color(&layer.fill_color, ctx).unwrap_or(Color::rgba(0, 0, 0, 0));
+    let (canvas_width, canvas_height) = (buffer.width, buffer.height);
 
     // Convert to screen coordinates
     let ext_screen: Vec<(f64, f64)> = exterior
@@ -36,32 +30,7 @@ pub fn render_polygon(
         })
         .collect();
 
-    // Fill using even-odd scanline
-    if fill_color.a > 0 {
-        scanline_fill(buffer, &ext_screen, &holes_screen, fill_color);
-    }
-
-    // Stroke the outline
-    if let Some(stroke_color) = resolve_color(&layer.stroke_color, ctx) {
-        let width = resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0);
-        if width > 0.0 && stroke_color.a > 0 {
-            let params = LineParams {
-                color: stroke_color,
-                width,
-                cap: LineCap::Butt,
-                join: layer.line_join,
-                dasharray: layer.line_dasharray.clone(),
-                offset: 0.0,
-                opacity: resolve_f32(&layer.line_opacity, ctx).unwrap_or(1.0),
-            };
-            render_line(buffer, exterior, bbox, canvas_width, canvas_height, &params);
-
-            // Stroke holes too
-            for hole in holes {
-                render_line(buffer, hole, bbox, canvas_width, canvas_height, &params);
-            }
-        }
-    }
+    scanline_fill(buffer, &ext_screen, &holes_screen, color);
 }
 
 /// Scanline fill using even-odd rule, supporting holes.
@@ -160,7 +129,7 @@ fn collect_edges(ring: &[(f64, f64)], edges: &mut Vec<Edge>) {
     }
 }
 
-fn blend_pixel(buffer: &mut PixelBuffer, x: u32, y: u32, color: Color) {
+pub(crate) fn blend_pixel(buffer: &mut PixelBuffer, x: u32, y: u32, color: Color) {
     if x >= buffer.width || y >= buffer.height {
         return;
     }
@@ -170,24 +139,24 @@ fn blend_pixel(buffer: &mut PixelBuffer, x: u32, y: u32, color: Color) {
     let out_a = src_a + dst_a * (1.0 - src_a);
 
     if out_a > 0.0 {
-        buffer.data[idx] = ((color.r as f32 * src_a
-            + buffer.data[idx] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
+        buffer.data[idx] =
+            ((color.r as f32 * src_a + buffer.data[idx] as f32 * dst_a * (1.0 - src_a)) / out_a)
+                .round() as u8;
         buffer.data[idx + 1] = ((color.g as f32 * src_a
             + buffer.data[idx + 1] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
+            / out_a)
+            .round() as u8;
         buffer.data[idx + 2] = ((color.b as f32 * src_a
             + buffer.data[idx + 2] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
-        buffer.data[idx + 3] = (out_a * 255.0) as u8;
+            / out_a)
+            .round() as u8;
+        buffer.data[idx + 3] = (out_a * 255.0).round() as u8;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jung_style::StyleValue;
-    use std::collections::HashMap;
 
     fn test_bbox() -> BBox {
         BBox {
@@ -195,24 +164,6 @@ mod tests {
             min_y: 0.0,
             max_x: 1.0,
             max_y: 1.0,
-        }
-    }
-
-    fn make_layer(fill: Color) -> Layer {
-        Layer {
-            id: "test".to_string(),
-            fill_color: Some(StyleValue::Literal(fill)),
-            ..Default::default()
-        }
-    }
-
-    fn make_ctx() -> EvalContext<'static> {
-        static EMPTY: std::sync::LazyLock<HashMap<String, jung_style::PropertyValue>> =
-            std::sync::LazyLock::new(HashMap::new);
-        EvalContext {
-            properties: &EMPTY,
-            zoom: 10.0,
-            geometry_type: "Polygon",
         }
     }
 
@@ -226,17 +177,12 @@ mod tests {
             Point { x: 0.2, y: 0.8 },
             Point { x: 0.2, y: 0.2 },
         ];
-        let layer = make_layer(Color::rgb(255, 0, 0));
-        let ctx = make_ctx();
-        render_polygon(
+        fill_polygon(
             &mut buffer,
             &exterior,
             &[],
             &test_bbox(),
-            100,
-            100,
-            &layer,
-            &ctx,
+            Color::rgb(255, 0, 0),
         );
         let filled = buffer.data.chunks(4).filter(|px| px[3] > 0).count();
         // ~60x60 = 3600 pixels
@@ -260,17 +206,12 @@ mod tests {
             Point { x: 0.4, y: 0.6 },
             Point { x: 0.4, y: 0.4 },
         ];
-        let layer = make_layer(Color::rgb(0, 0, 255));
-        let ctx = make_ctx();
-        render_polygon(
+        fill_polygon(
             &mut buffer,
             &exterior,
             &[hole],
             &test_bbox(),
-            100,
-            100,
-            &layer,
-            &ctx,
+            Color::rgb(0, 0, 255),
         );
         // Center should be empty (hole)
         let center_idx = (50 * 100 + 50) * 4;
@@ -284,47 +225,14 @@ mod tests {
     fn degenerate_polygon_no_crash() {
         let mut buffer = PixelBuffer::new(50, 50);
         let exterior = vec![Point { x: 0.5, y: 0.5 }, Point { x: 0.6, y: 0.6 }];
-        let layer = make_layer(Color::rgb(0, 255, 0));
-        let ctx = make_ctx();
-        render_polygon(
+        fill_polygon(
             &mut buffer,
             &exterior,
             &[],
             &test_bbox(),
-            50,
-            50,
-            &layer,
-            &ctx,
+            Color::rgb(0, 255, 0),
         );
         // No crash, no fill for <3 vertices
-    }
-
-    #[test]
-    fn polygon_with_stroke() {
-        let mut buffer = PixelBuffer::new(100, 100);
-        let exterior = vec![
-            Point { x: 0.2, y: 0.2 },
-            Point { x: 0.8, y: 0.2 },
-            Point { x: 0.8, y: 0.8 },
-            Point { x: 0.2, y: 0.8 },
-            Point { x: 0.2, y: 0.2 },
-        ];
-        let mut layer = make_layer(Color::rgba(0, 0, 0, 0)); // No fill
-        layer.stroke_color = Some(StyleValue::Literal(Color::rgb(255, 0, 0)));
-        layer.stroke_width = Some(StyleValue::Literal(2.0));
-        let ctx = make_ctx();
-        render_polygon(
-            &mut buffer,
-            &exterior,
-            &[],
-            &test_bbox(),
-            100,
-            100,
-            &layer,
-            &ctx,
-        );
-        let filled = buffer.data.chunks(4).filter(|px| px[3] > 0).count();
-        assert!(filled > 100); // stroke pixels
     }
 
     #[test]
@@ -337,17 +245,12 @@ mod tests {
             Point { x: 0.2, y: 0.8 },
             Point { x: 0.2, y: 0.2 },
         ];
-        let layer = make_layer(Color::rgba(255, 0, 0, 128));
-        let ctx = make_ctx();
-        render_polygon(
+        fill_polygon(
             &mut buffer,
             &exterior,
             &[],
             &test_bbox(),
-            100,
-            100,
-            &layer,
-            &ctx,
+            Color::rgba(255, 0, 0, 128),
         );
         // Should have semi-transparent pixels
         let semi = buffer

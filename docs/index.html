@@ -37,7 +37,7 @@
 <h2>Features</h2>
 <div class="note">
 <p><code>Renderer::render</code> draws points, lines, and polygons with hard-edged integer rasterization. Supply a font to draw labels from Mapbox GL <code>text-*</code> properties.</p>
-<p>Layers draw every feature and ignore <code>source</code>, <code>type</code>, and <code>filter</code>. Call modules marked <span class="tag">library only</span> directly.</p>
+<p>A layer draws the features that match its <code>source</code>, <code>source-layer</code>, <code>type</code>, and <code>filter</code>. Call modules marked <span class="tag">library only</span> directly.</p>
 <p>The CLI and the WebAssembly build both read GeoJSON through <code>jung_core::geojson</code>, which covers every geometry type. A GeometryCollection becomes one feature per member. Feature properties come through, except arrays and objects, which are dropped.</p>
 </div>
 <div class="features">

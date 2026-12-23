@@ -72,11 +72,11 @@ fn every_emitted_expression_parses() {
                         // dasharray is a plain number array, not an expression
                         Value::Array(_) if key == "line-dasharray" => {}
                         Value::Array(_) => assert!(
-                            parse_expression(value).is_some(),
+                            parse_expression(value).is_ok(),
                             "{name}: {group}.{key} is not a jung expression"
                         ),
                         Value::String(s) if key.contains("color") => assert!(
-                            jung_style::parse_css_color_pub(s).is_some(),
+                            jung_style::parse_css_color(s).is_some(),
                             "{name}: {group}.{key} is not a jung color"
                         ),
                         _ => {}

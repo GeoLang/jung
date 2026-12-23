@@ -17,17 +17,17 @@
 //! let builder = SceneBuilder::new(512, 512, bbox)
 //!     .with_font(std::fs::read("DejaVuSans.ttf").unwrap())
 //!     .unwrap();
-//! let scene = builder.build(&style, &features);
+//! let scene = builder.build(&style, &sources, zoom);
 //! // Render `scene` with your wgpu device via vello::Renderer
 //! ```
 
-use jung_core::geometry::{Feature, Geometry, Point};
+use jung_core::geometry::{Feature, Geometry, Point, SourceFeatures, layer_features};
 use jung_core::ogc::polygon_centroid;
 use jung_core::renderer::{BBox, DEFAULT_TEXT_COLOR, DEFAULT_TEXT_SIZE_PX, expand_property_tokens};
-use jung_style::{Color, EvalContext, Layer, Style, resolve_color, resolve_f32};
+use jung_style::{Color, EvalContext, Layer, LayerType, Style, resolve_color, resolve_f32};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
-use vello::kurbo::{Affine, BezPath, Circle, Stroke};
+use vello::kurbo::{Affine, BezPath, Circle, Rect, Stroke};
 use vello::peniko::{Blob, Fill, FontData};
 use vello::{Glyph, Scene};
 
@@ -64,55 +64,85 @@ impl SceneBuilder {
         Some(self)
     }
 
-    /// Build a complete Vello scene from a style and feature set.
-    pub fn build(&self, style: &Style, features: &[Feature]) -> Scene {
+    /// Build a complete Vello scene from a style and the features of its
+    /// sources.
+    pub fn build(&self, style: &Style, sources: &[SourceFeatures], zoom: f64) -> Scene {
         let mut scene = Scene::new();
 
         for layer in &style.layers {
-            for feature in features {
-                self.render_feature(&mut scene, layer, feature);
+            if layer.layer_type == LayerType::Background && layer.draws_at_zoom(zoom) {
+                self.paint_background(&mut scene, layer, zoom);
+            }
+            for (feature, ctx) in layer_features(layer, sources, zoom) {
+                self.render_feature(&mut scene, layer, feature, &ctx);
             }
         }
 
         scene
     }
 
-    /// Build a scene from features using a single layer.
-    pub fn build_layer(&self, layer: &Layer, features: &[Feature]) -> Scene {
+    /// Build a scene from features using a single layer, whatever source the
+    /// layer names.
+    pub fn build_layer(&self, layer: &Layer, features: &[Feature], zoom: f64) -> Scene {
         let mut scene = Scene::new();
+        if !layer.draws_at_zoom(zoom) {
+            return scene;
+        }
         for feature in features {
-            self.render_feature(&mut scene, layer, feature);
+            let ctx = feature.eval_context(zoom);
+            if layer.draws_feature(&ctx) {
+                self.render_feature(&mut scene, layer, feature, &ctx);
+            }
         }
         scene
     }
 
-    fn render_feature(&self, scene: &mut Scene, layer: &Layer, feature: &Feature) {
-        let ctx = feature.eval_context(10.0);
+    fn paint_background(&self, scene: &mut Scene, layer: &Layer, zoom: f64) {
+        let color = layer
+            .fill_color_with_opacity(&EvalContext::without_feature(zoom))
+            .unwrap_or(Color::rgb(0, 0, 0));
+        scene.fill(
+            Fill::NonZero,
+            Affine::IDENTITY,
+            to_vello_color(color),
+            None,
+            &Rect::new(0.0, 0.0, f64::from(self.width), f64::from(self.height)),
+        );
+    }
 
-        match &feature.geometry {
-            Geometry::Point(p) => self.render_point(scene, layer, &ctx, *p),
-            Geometry::MultiPoint(pts) => {
+    fn render_feature(
+        &self,
+        scene: &mut Scene,
+        layer: &Layer,
+        feature: &Feature,
+        ctx: &EvalContext,
+    ) {
+        match (layer.layer_type, &feature.geometry) {
+            (LayerType::Circle, Geometry::Point(p)) => self.render_circle(scene, layer, ctx, *p),
+            (LayerType::Circle, Geometry::MultiPoint(pts)) => {
                 for p in pts {
-                    self.render_point(scene, layer, &ctx, *p);
+                    self.render_circle(scene, layer, ctx, *p);
                 }
             }
-            Geometry::LineString(pts) => self.render_line(scene, layer, &ctx, pts),
-            Geometry::MultiLineString(lines) => {
+            (LayerType::Line, Geometry::LineString(pts)) => {
+                self.stroke_path(scene, layer, ctx, &self.points_to_path(pts));
+            }
+            (LayerType::Line, Geometry::MultiLineString(lines)) => {
                 for line in lines {
-                    self.render_line(scene, layer, &ctx, line);
+                    self.stroke_path(scene, layer, ctx, &self.points_to_path(line));
                 }
             }
-            Geometry::Polygon { exterior, holes } => {
-                self.render_polygon(scene, layer, &ctx, exterior, holes);
+            (LayerType::Line | LayerType::Fill, Geometry::Polygon { exterior, holes }) => {
+                self.render_polygon(scene, layer, ctx, exterior, holes)
             }
-            Geometry::MultiPolygon(polys) => {
+            (LayerType::Line | LayerType::Fill, Geometry::MultiPolygon(polys)) => {
                 for poly in polys {
-                    self.render_polygon(scene, layer, &ctx, &poly.exterior, &poly.holes);
+                    self.render_polygon(scene, layer, ctx, &poly.exterior, &poly.holes);
                 }
             }
+            (LayerType::Symbol, _) => self.render_label(scene, layer, ctx, feature),
+            _ => {}
         }
-
-        self.render_label(scene, layer, &ctx, feature);
     }
 
     fn render_label(&self, scene: &mut Scene, layer: &Layer, ctx: &EvalContext, feature: &Feature) {
@@ -149,11 +179,13 @@ impl SceneBuilder {
         }
     }
 
-    fn render_point(&self, scene: &mut Scene, layer: &Layer, ctx: &EvalContext, point: Point) {
+    fn render_circle(&self, scene: &mut Scene, layer: &Layer, ctx: &EvalContext, point: Point) {
         let (sx, sy) = self.map_to_screen(&point);
         let radius = resolve_f32(&layer.point_radius, ctx).unwrap_or(5.0) as f64;
 
-        let fill_color = resolve_color(&layer.fill_color, ctx).unwrap_or(Color::rgb(0, 0, 0));
+        let fill_color = layer
+            .fill_color_with_opacity(ctx)
+            .unwrap_or(Color::rgb(0, 0, 0));
 
         let circle = Circle::new((sx, sy), radius);
         scene.fill(
@@ -165,26 +197,21 @@ impl SceneBuilder {
         );
     }
 
-    fn render_line(&self, scene: &mut Scene, layer: &Layer, ctx: &EvalContext, points: &[Point]) {
-        if points.len() < 2 {
+    fn stroke_path(&self, scene: &mut Scene, layer: &Layer, ctx: &EvalContext, path: &BezPath) {
+        let width = resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0) as f64;
+        if width <= 0.0 {
             return;
         }
-
-        let path = self.points_to_path(points);
-
-        let stroke_color = resolve_color(&layer.stroke_color, ctx)
-            .or_else(|| resolve_color(&layer.fill_color, ctx))
+        let color = layer
+            .stroke_color_with_opacity(ctx)
             .unwrap_or(Color::rgb(0, 0, 0));
 
-        let width = resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0) as f64;
-        let stroke = Stroke::new(width);
-
         scene.stroke(
-            &stroke,
+            &Stroke::new(width),
             Affine::IDENTITY,
-            to_vello_color(stroke_color),
+            to_vello_color(color),
             None,
-            &path,
+            path,
         );
     }
 
@@ -224,8 +251,13 @@ impl SceneBuilder {
             }
         }
 
-        // Fill
-        let fill_color = resolve_color(&layer.fill_color, ctx).unwrap_or(Color::rgba(0, 0, 0, 0));
+        if layer.layer_type == LayerType::Line {
+            self.stroke_path(scene, layer, ctx, &path);
+            return;
+        }
+        let fill_color = layer
+            .fill_color_with_opacity(ctx)
+            .unwrap_or(Color::rgba(0, 0, 0, 0));
 
         if fill_color.a > 0 {
             scene.fill(
@@ -235,21 +267,6 @@ impl SceneBuilder {
                 None,
                 &path,
             );
-        }
-
-        // Stroke
-        if let Some(stroke_color) = resolve_color(&layer.stroke_color, ctx) {
-            let width = resolve_f32(&layer.stroke_width, ctx).unwrap_or(1.0) as f64;
-            if width > 0.0 && stroke_color.a > 0 {
-                let stroke = Stroke::new(width);
-                scene.stroke(
-                    &stroke,
-                    Affine::IDENTITY,
-                    to_vello_color(stroke_color),
-                    None,
-                    &path,
-                );
-            }
         }
     }
 
@@ -350,11 +367,10 @@ mod tests {
         }
     }
 
-    fn make_layer(fill: Color) -> Layer {
+    fn make_layer(layer_type: LayerType, fill: Color) -> Layer {
         Layer {
-            id: "test".to_string(),
             fill_color: Some(StyleValue::Literal(fill)),
-            ..Default::default()
+            ..Layer::new("test", layer_type)
         }
     }
 
@@ -365,7 +381,7 @@ mod tests {
             name: "test".to_string(),
             layers: vec![],
         };
-        let scene = builder.build(&style, &[]);
+        let scene = builder.build(&style, &[], 0.0);
         // Scene is valid (no panic)
         let _ = scene;
     }
@@ -373,19 +389,19 @@ mod tests {
     #[test]
     fn build_point_scene() {
         let builder = SceneBuilder::new(256, 256, test_bbox());
-        let layer = make_layer(Color::rgb(255, 0, 0));
+        let layer = make_layer(LayerType::Circle, Color::rgb(255, 0, 0));
         let features = vec![Feature {
             geometry: Geometry::Point(Point { x: 0.5, y: 0.5 }),
             properties: HashMap::new(),
         }];
-        let scene = builder.build_layer(&layer, &features);
+        let scene = builder.build_layer(&layer, &features, 0.0);
         let _ = scene;
     }
 
     #[test]
     fn build_line_scene() {
         let builder = SceneBuilder::new(256, 256, test_bbox());
-        let mut layer = make_layer(Color::rgba(0, 0, 0, 0));
+        let mut layer = Layer::new("test", LayerType::Line);
         layer.stroke_color = Some(StyleValue::Literal(Color::rgb(0, 0, 255)));
         layer.stroke_width = Some(StyleValue::Literal(2.0));
         let features = vec![Feature {
@@ -395,14 +411,14 @@ mod tests {
             ]),
             properties: HashMap::new(),
         }];
-        let scene = builder.build_layer(&layer, &features);
+        let scene = builder.build_layer(&layer, &features, 0.0);
         let _ = scene;
     }
 
     #[test]
     fn build_polygon_scene() {
         let builder = SceneBuilder::new(256, 256, test_bbox());
-        let layer = make_layer(Color::rgb(0, 255, 0));
+        let layer = make_layer(LayerType::Fill, Color::rgb(0, 255, 0));
         let features = vec![Feature {
             geometry: Geometry::Polygon {
                 exterior: vec![
@@ -416,7 +432,7 @@ mod tests {
             },
             properties: HashMap::new(),
         }];
-        let scene = builder.build_layer(&layer, &features);
+        let scene = builder.build_layer(&layer, &features, 0.0);
         let _ = scene;
     }
 
@@ -526,6 +542,8 @@ mod tests {
         let style = jung_style::parse_style(
             r##"{"layers": [{
                 "id": "labels",
+                "type": "symbol",
+                "source": "places",
                 "paint": { "text-color": "#00ff00" },
                 "layout": { "text-field": "{name}", "text-size": 16.0 }
             }]}"##,
@@ -541,7 +559,15 @@ mod tests {
             properties,
         }];
 
-        let scene = builder.build(&style, &features);
+        let scene = builder.build(
+            &style,
+            &[SourceFeatures {
+                source: "places",
+                source_layer: None,
+                features: &features,
+            }],
+            0.0,
+        );
         assert!(
             scene.encoding().draw_data.contains(&OPAQUE_GREEN_RGBA),
             "the layer's text-color reaches the scene"
@@ -567,13 +593,13 @@ mod tests {
     #[test]
     fn no_font_means_no_glyphs() {
         let builder = SceneBuilder::new(LABEL_RASTER_SIZE, LABEL_RASTER_SIZE, test_bbox());
-        let mut layer = make_layer(Color::rgb(255, 0, 0));
+        let mut layer = Layer::new("test", LayerType::Symbol);
         layer.text_field = Some(StyleValue::Literal("Springfield".to_string()));
         let features = vec![Feature {
             geometry: Geometry::Point(Point { x: 0.5, y: 0.5 }),
             properties: HashMap::new(),
         }];
-        let scene = builder.build_layer(&layer, &features);
+        let scene = builder.build_layer(&layer, &features, 0.0);
         assert!(scene.encoding().resources.glyph_runs.is_empty());
     }
 
@@ -585,5 +611,35 @@ mod tests {
         assert!((components.g as i32 - 128).abs() <= 1);
         assert_eq!(components.b, 0);
         assert!((components.a as i32 - 200).abs() <= 1);
+    }
+
+    #[test]
+    fn fill_opacity_reaches_the_scene() {
+        let builder = SceneBuilder::new(16, 16, test_bbox());
+        let mut layer = make_layer(LayerType::Fill, Color::rgb(0, 255, 0));
+        layer.fill_opacity = Some(StyleValue::Literal(0.0));
+        let square = [Feature {
+            geometry: Geometry::Polygon {
+                exterior: vec![
+                    Point { x: 0.0, y: 0.0 },
+                    Point { x: 1.0, y: 0.0 },
+                    Point { x: 1.0, y: 1.0 },
+                    Point { x: 0.0, y: 0.0 },
+                ],
+                holes: vec![],
+            },
+            properties: HashMap::new(),
+        }];
+        assert!(
+            builder
+                .build_layer(&layer, &square, 0.0)
+                .encoding()
+                .is_empty()
+        );
+
+        layer.fill_opacity = Some(StyleValue::Literal(0.5));
+        let scene = builder.build_layer(&layer, &square, 0.0);
+        // vello packs premultiplied rgba with red in the low byte
+        assert_eq!(scene.encoding().draw_data, [0x8000_8000]);
     }
 }

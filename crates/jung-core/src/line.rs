@@ -1,4 +1,5 @@
 use crate::geometry::Point;
+use crate::polygon::blend_pixel;
 use crate::renderer::{BBox, PixelBuffer};
 use jung_style::{Color, LineCap, LineJoin};
 
@@ -45,7 +46,7 @@ pub fn render_line(
         .map(|p| map_to_screen(p, bbox, canvas_width, canvas_height))
         .collect();
 
-    let color = apply_opacity(params.color, params.opacity);
+    let color = params.color.with_opacity(params.opacity);
 
     // Apply line offset if non-zero
     let screen_pts = if params.offset.abs() > f32::EPSILON {
@@ -55,7 +56,7 @@ pub fn render_line(
     };
 
     match &params.dasharray {
-        Some(pattern) if !pattern.is_empty() => {
+        Some(pattern) if pattern.iter().sum::<f32>() > 0.0 => {
             render_dashed_line(
                 buffer,
                 &screen_pts,
@@ -82,11 +83,6 @@ fn map_to_screen(p: &Point, bbox: &BBox, width: u32, height: u32) -> (f64, f64) 
     let x = (p.x - bbox.min_x) / (bbox.max_x - bbox.min_x) * width as f64;
     let y = (bbox.max_y - p.y) / (bbox.max_y - bbox.min_y) * height as f64;
     (x, y)
-}
-
-fn apply_opacity(color: Color, opacity: f32) -> Color {
-    let a = (color.a as f32 * opacity.clamp(0.0, 1.0)) as u8;
-    Color::rgba(color.r, color.g, color.b, a)
 }
 
 fn render_solid_line(
@@ -170,10 +166,6 @@ fn render_dashed_line(
     pattern: &[f32],
     cap: LineCap,
 ) {
-    if pattern.is_empty() {
-        return;
-    }
-
     let half_w = width / 2.0;
     let mut pattern_idx = 0;
     let mut remaining_in_segment = pattern[0] as f64;
@@ -440,29 +432,6 @@ fn fill_circle(buffer: &mut PixelBuffer, cx: f64, cy: f64, radius: f64, color: C
                 }
             }
         }
-    }
-}
-
-fn blend_pixel(buffer: &mut PixelBuffer, x: u32, y: u32, color: Color) {
-    if x >= buffer.width || y >= buffer.height {
-        return;
-    }
-    let idx = ((y * buffer.width + x) * 4) as usize;
-    let src_a = color.a as f32 / 255.0;
-    let dst_a = buffer.data[idx + 3] as f32 / 255.0;
-    let out_a = src_a + dst_a * (1.0 - src_a);
-
-    if out_a > 0.0 {
-        buffer.data[idx] = ((color.r as f32 * src_a
-            + buffer.data[idx] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
-        buffer.data[idx + 1] = ((color.g as f32 * src_a
-            + buffer.data[idx + 1] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
-        buffer.data[idx + 2] = ((color.b as f32 * src_a
-            + buffer.data[idx + 2] as f32 * dst_a * (1.0 - src_a))
-            / out_a) as u8;
-        buffer.data[idx + 3] = (out_a * 255.0) as u8;
     }
 }
 

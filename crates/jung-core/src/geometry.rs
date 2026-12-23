@@ -26,7 +26,7 @@ pub struct PolygonGeom {
     pub holes: Vec<Vec<Point>>,
 }
 
-use jung_style::{EvalContext, PropertyValue};
+use jung_style::{EvalContext, Layer, PropertyValue};
 
 /// A geospatial feature with geometry and attributes.
 #[derive(Debug, Clone)]
@@ -48,6 +48,28 @@ impl Feature {
             geometry_type,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SourceFeatures<'a> {
+    pub source: &'a str,
+    pub source_layer: Option<&'a str>,
+    pub features: &'a [Feature],
+}
+
+pub fn layer_features<'a>(
+    layer: &'a Layer,
+    sources: &'a [SourceFeatures<'a>],
+    zoom: f64,
+) -> impl Iterator<Item = (&'a Feature, EvalContext<'a>)> {
+    sources
+        .iter()
+        .filter(move |source| {
+            layer.draws_at_zoom(zoom) && layer.draws_source(source.source, source.source_layer)
+        })
+        .flat_map(|source| source.features)
+        .map(move |feature| (feature, feature.eval_context(zoom)))
+        .filter(|(_, ctx)| layer.draws_feature(ctx))
 }
 
 #[cfg(test)]

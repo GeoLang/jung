@@ -1,4 +1,10 @@
+use crate::expr::{
+    EvalContext, ExprValue, Expression, ExpressionError, StyleValue, evaluate, parse_expression,
+    parse_zoom_function, resolve_color, resolve_f32,
+};
+use crate::filter::parse_filter;
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 /// Errors from style parsing.
@@ -7,8 +13,11 @@ pub enum StyleError {
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
 
-    #[error("missing required field: {0}")]
-    MissingField(String),
+    #[error("layer \"{layer}\": {reason}")]
+    Layer { layer: String, reason: String },
+
+    #[error("the style has more than one source: {}", .0.join(", "))]
+    MoreThanOneSource(Vec<String>),
 }
 
 /// An RGBA color.
@@ -28,6 +37,11 @@ impl Color {
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 255 }
     }
+
+    pub fn with_opacity(self, opacity: f32) -> Self {
+        let a = (f32::from(self.a) * opacity.clamp(0.0, 1.0)).round() as u8;
+        Self { a, ..self }
+    }
 }
 
 /// A parsed style definition.
@@ -35,6 +49,33 @@ impl Color {
 pub struct Style {
     pub name: String,
     pub layers: Vec<Layer>,
+}
+
+impl Style {
+    pub fn only_source(&self) -> Result<Option<&str>, StyleError> {
+        let mut sources: Vec<&str> = Vec::new();
+        for source in self.layers.iter().filter_map(|l| l.source.as_deref()) {
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+        match sources[..] {
+            [] => Ok(None),
+            [source] => Ok(Some(source)),
+            _ => Err(StyleError::MoreThanOneSource(
+                sources.into_iter().map(str::to_string).collect(),
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerType {
+    Background,
+    Fill,
+    Line,
+    Circle,
+    Symbol,
 }
 
 /// Line cap style.
@@ -45,8 +86,6 @@ pub enum LineCap {
     Round,
     Square,
 }
-
-use crate::expr::StyleValue;
 
 /// Line join style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -73,16 +112,23 @@ pub enum IconAnchor {
 }
 
 /// A single symbology layer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Layer {
     pub id: String,
+    pub layer_type: LayerType,
     pub source: Option<String>,
+    pub source_layer: Option<String>,
+    pub min_zoom: Option<f64>,
+    pub max_zoom: Option<f64>,
+    pub visible: bool,
+    pub filter: Option<Expression>,
     pub fill_color: Option<StyleValue<Color>>,
+    pub fill_opacity: Option<StyleValue<f32>>,
     pub stroke_color: Option<StyleValue<Color>>,
     pub stroke_width: Option<StyleValue<f32>>,
     pub line_cap: LineCap,
     pub line_join: LineJoin,
-    pub line_dasharray: Option<Vec<f32>>,
+    pub line_dasharray: Option<StyleValue<Vec<f32>>>,
     pub line_offset: Option<StyleValue<f32>>,
     pub line_opacity: Option<StyleValue<f32>>,
     pub point_radius: Option<StyleValue<f32>>,
@@ -93,10 +139,70 @@ pub struct Layer {
     pub icon_anchor: IconAnchor,
     /// Extra [x, y] pixel shift applied after the anchor.
     pub icon_offset: Option<[f32; 2]>,
-    pub font_family: Option<String>,
+    pub font_families: Option<StyleValue<Vec<String>>>,
     pub font_size: Option<StyleValue<f32>>,
     pub text_field: Option<StyleValue<String>>,
     pub text_color: Option<StyleValue<Color>>,
+}
+
+impl Layer {
+    pub fn new(id: impl Into<String>, layer_type: LayerType) -> Self {
+        Self {
+            id: id.into(),
+            layer_type,
+            source: None,
+            source_layer: None,
+            min_zoom: None,
+            max_zoom: None,
+            visible: true,
+            filter: None,
+            fill_color: None,
+            fill_opacity: None,
+            stroke_color: None,
+            stroke_width: None,
+            line_cap: LineCap::default(),
+            line_join: LineJoin::default(),
+            line_dasharray: None,
+            line_offset: None,
+            line_opacity: None,
+            point_radius: None,
+            icon_image: None,
+            icon_size: None,
+            icon_rotate: None,
+            icon_anchor: IconAnchor::default(),
+            icon_offset: None,
+            font_families: None,
+            font_size: None,
+            text_field: None,
+            text_color: None,
+        }
+    }
+
+    pub fn draws_source(&self, source: &str, source_layer: Option<&str>) -> bool {
+        self.source.as_deref() == Some(source) && self.source_layer.as_deref() == source_layer
+    }
+
+    pub fn draws_at_zoom(&self, zoom: f64) -> bool {
+        self.visible
+            && self.min_zoom.is_none_or(|min_zoom| zoom >= min_zoom)
+            && self.max_zoom.is_none_or(|max_zoom| zoom < max_zoom)
+    }
+
+    pub fn fill_color_with_opacity(&self, ctx: &EvalContext) -> Option<Color> {
+        let opacity = resolve_f32(&self.fill_opacity, ctx).unwrap_or(1.0);
+        resolve_color(&self.fill_color, ctx).map(|color| color.with_opacity(opacity))
+    }
+
+    pub fn stroke_color_with_opacity(&self, ctx: &EvalContext) -> Option<Color> {
+        let opacity = resolve_f32(&self.line_opacity, ctx).unwrap_or(1.0);
+        resolve_color(&self.stroke_color, ctx).map(|color| color.with_opacity(opacity))
+    }
+
+    pub fn draws_feature(&self, ctx: &EvalContext) -> bool {
+        self.filter
+            .as_ref()
+            .is_none_or(|filter| evaluate(filter, ctx) == ExprValue::Boolean(true))
+    }
 }
 
 /// Intermediate JSON representation for deserialization.
@@ -109,57 +215,18 @@ struct StyleJson {
 #[derive(Deserialize)]
 struct LayerJson {
     id: String,
+    #[serde(rename = "type")]
+    layer_type: Option<String>,
     source: Option<String>,
+    #[serde(rename = "source-layer")]
+    source_layer: Option<String>,
+    minzoom: Option<f64>,
+    maxzoom: Option<f64>,
+    filter: Option<Value>,
     #[serde(default)]
-    paint: PaintJson,
+    paint: Map<String, Value>,
     #[serde(default)]
-    layout: LayoutJson,
-}
-
-#[derive(Deserialize, Default)]
-struct PaintJson {
-    #[serde(rename = "fill-color")]
-    fill_color: Option<serde_json::Value>,
-    #[serde(rename = "line-color")]
-    line_color: Option<serde_json::Value>,
-    #[serde(rename = "line-width")]
-    line_width: Option<serde_json::Value>,
-    #[serde(rename = "line-dasharray")]
-    line_dasharray: Option<Vec<f32>>,
-    #[serde(rename = "line-offset")]
-    line_offset: Option<serde_json::Value>,
-    #[serde(rename = "line-opacity")]
-    line_opacity: Option<serde_json::Value>,
-    #[serde(rename = "circle-radius")]
-    circle_radius: Option<serde_json::Value>,
-    #[serde(rename = "circle-color")]
-    circle_color: Option<serde_json::Value>,
-    #[serde(rename = "text-color")]
-    text_color: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize, Default)]
-struct LayoutJson {
-    #[serde(rename = "text-field")]
-    text_field: Option<serde_json::Value>,
-    #[serde(rename = "text-font")]
-    text_font: Option<Vec<String>>,
-    #[serde(rename = "text-size")]
-    text_size: Option<serde_json::Value>,
-    #[serde(rename = "line-cap")]
-    line_cap: Option<String>,
-    #[serde(rename = "line-join")]
-    line_join: Option<String>,
-    #[serde(rename = "icon-image")]
-    icon_image: Option<serde_json::Value>,
-    #[serde(rename = "icon-size")]
-    icon_size: Option<serde_json::Value>,
-    #[serde(rename = "icon-rotate")]
-    icon_rotate: Option<serde_json::Value>,
-    #[serde(rename = "icon-anchor")]
-    icon_anchor: Option<String>,
-    #[serde(rename = "icon-offset")]
-    icon_offset: Option<[f32; 2]>,
+    layout: Map<String, Value>,
 }
 
 /// Parse a JSON style string into a `Style`.
@@ -168,46 +235,14 @@ pub fn parse_style(json: &str) -> Result<Style, StyleError> {
 
     let layers = raw
         .layers
-        .into_iter()
-        .map(|l| Layer {
-            id: l.id,
-            source: l.source,
-            fill_color: parse_color_value(&l.paint.fill_color)
-                .or_else(|| parse_color_value(&l.paint.circle_color)),
-            stroke_color: parse_color_value(&l.paint.line_color),
-            stroke_width: parse_number_value(&l.paint.line_width),
-            line_cap: l
-                .layout
-                .line_cap
-                .as_deref()
-                .map(parse_line_cap)
-                .unwrap_or_default(),
-            line_join: l
-                .layout
-                .line_join
-                .as_deref()
-                .map(parse_line_join)
-                .unwrap_or_default(),
-            line_dasharray: l.paint.line_dasharray,
-            line_offset: parse_number_value(&l.paint.line_offset),
-            line_opacity: parse_number_value(&l.paint.line_opacity),
-            point_radius: parse_number_value(&l.paint.circle_radius),
-            icon_image: parse_string_value(&l.layout.icon_image),
-            icon_size: parse_number_value(&l.layout.icon_size),
-            icon_rotate: parse_number_value(&l.layout.icon_rotate),
-            icon_anchor: l
-                .layout
-                .icon_anchor
-                .as_deref()
-                .map(parse_icon_anchor)
-                .unwrap_or_default(),
-            icon_offset: l.layout.icon_offset,
-            font_family: l.layout.text_font.as_ref().and_then(|f| f.first().cloned()),
-            font_size: parse_number_value(&l.layout.text_size),
-            text_field: parse_string_value(&l.layout.text_field),
-            text_color: parse_color_value(&l.paint.text_color),
+        .iter()
+        .map(|layer| {
+            parse_layer(layer).map_err(|ExpressionError(reason)| StyleError::Layer {
+                layer: layer.id.clone(),
+                reason,
+            })
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
 
     Ok(Style {
         name: raw.name.unwrap_or_else(|| "untitled".to_string()),
@@ -215,39 +250,167 @@ pub fn parse_style(json: &str) -> Result<Style, StyleError> {
     })
 }
 
-/// Parse a JSON value into a StyleValue<Color> — either a literal color string or an expression.
-fn parse_color_value(value: &Option<serde_json::Value>) -> Option<StyleValue<Color>> {
-    let val = value.as_ref()?;
-    match val {
-        serde_json::Value::String(s) => parse_css_color(s).map(StyleValue::Literal),
-        serde_json::Value::Array(_) => {
-            crate::expr::parse_expression(val).map(StyleValue::Expression)
+fn parse_layer(json: &LayerJson) -> Result<Layer, ExpressionError> {
+    let LayerJson { paint, layout, .. } = json;
+
+    let layer_type = match json.layer_type.as_deref() {
+        Some("background") => LayerType::Background,
+        Some("fill") => LayerType::Fill,
+        Some("line") => LayerType::Line,
+        Some("circle") => LayerType::Circle,
+        Some("symbol") => LayerType::Symbol,
+        Some(other) => {
+            return Err(ExpressionError(format!(
+                "layer type \"{other}\" is not supported"
+            )));
         }
-        _ => None,
+        None => return Err(ExpressionError("the layer has no type".to_string())),
+    };
+    if json.source.is_none() && layer_type != LayerType::Background {
+        return Err(ExpressionError("the layer has no source".to_string()));
+    }
+    let (fill_color, fill_opacity) = match layer_type {
+        LayerType::Background => ("background-color", "background-opacity"),
+        LayerType::Circle => ("circle-color", "circle-opacity"),
+        LayerType::Fill | LayerType::Line | LayerType::Symbol => ("fill-color", "fill-opacity"),
+    };
+
+    Ok(Layer {
+        source: json.source.clone(),
+        source_layer: json.source_layer.clone(),
+        min_zoom: json.minzoom,
+        max_zoom: json.maxzoom,
+        visible: enum_name(layout, "visibility")? != Some("none"),
+        filter: json
+            .filter
+            .as_ref()
+            .map(|filter| parse_filter(filter).map_err(|error| in_property("filter", error)))
+            .transpose()?,
+        fill_color: style_value(paint, fill_color)?,
+        fill_opacity: style_value(paint, fill_opacity)?,
+        stroke_color: style_value(paint, "line-color")?,
+        stroke_width: style_value(paint, "line-width")?,
+        line_cap: enum_name(layout, "line-cap")?
+            .map(parse_line_cap)
+            .unwrap_or_default(),
+        line_join: enum_name(layout, "line-join")?
+            .map(parse_line_join)
+            .unwrap_or_default(),
+        line_dasharray: style_value(paint, "line-dasharray")?,
+        line_offset: style_value(paint, "line-offset")?,
+        line_opacity: style_value(paint, "line-opacity")?,
+        point_radius: style_value(paint, "circle-radius")?,
+        icon_image: style_value(layout, "icon-image")?,
+        icon_size: style_value(layout, "icon-size")?,
+        icon_rotate: style_value(layout, "icon-rotate")?,
+        icon_anchor: enum_name(layout, "icon-anchor")?
+            .map(parse_icon_anchor)
+            .unwrap_or_default(),
+        icon_offset: icon_offset(layout)?,
+        font_families: style_value(layout, "text-font")?,
+        font_size: style_value(layout, "text-size")?,
+        text_field: style_value(layout, "text-field")?,
+        text_color: style_value(paint, "text-color")?,
+        ..Layer::new(&json.id, layer_type)
+    })
+}
+
+fn in_property(name: &str, ExpressionError(reason): ExpressionError) -> ExpressionError {
+    ExpressionError(format!("{name}: {reason}"))
+}
+
+trait StyleProperty: Sized {
+    const DESCRIPTION: &str;
+    const INTERPOLATES: bool;
+    fn from_json(value: &Value) -> Option<Self>;
+}
+
+impl StyleProperty for Color {
+    const DESCRIPTION: &str = "a color";
+    const INTERPOLATES: bool = true;
+    fn from_json(value: &Value) -> Option<Self> {
+        parse_css_color(value.as_str()?)
     }
 }
 
-/// Parse a JSON value into a StyleValue<f32> — either a literal number or an expression.
-fn parse_number_value(value: &Option<serde_json::Value>) -> Option<StyleValue<f32>> {
-    let val = value.as_ref()?;
-    match val {
-        serde_json::Value::Number(n) => n.as_f64().map(|v| StyleValue::Literal(v as f32)),
-        serde_json::Value::Array(_) => {
-            crate::expr::parse_expression(val).map(StyleValue::Expression)
-        }
-        _ => None,
+impl StyleProperty for f32 {
+    const DESCRIPTION: &str = "a number";
+    const INTERPOLATES: bool = true;
+    fn from_json(value: &Value) -> Option<Self> {
+        value.as_f64().map(|number| number as f32)
     }
 }
 
-/// Parse a JSON value into a StyleValue<String> — either a literal string or an expression.
-fn parse_string_value(value: &Option<serde_json::Value>) -> Option<StyleValue<String>> {
-    let val = value.as_ref()?;
-    match val {
-        serde_json::Value::String(s) => Some(StyleValue::Literal(s.clone())),
-        serde_json::Value::Array(_) => {
-            crate::expr::parse_expression(val).map(StyleValue::Expression)
-        }
-        _ => None,
+impl StyleProperty for String {
+    const DESCRIPTION: &str = "a string";
+    const INTERPOLATES: bool = false;
+    fn from_json(value: &Value) -> Option<Self> {
+        value.as_str().map(str::to_string)
+    }
+}
+
+impl StyleProperty for Vec<f32> {
+    const DESCRIPTION: &str = "an array of numbers";
+    const INTERPOLATES: bool = false;
+    fn from_json(value: &Value) -> Option<Self> {
+        value.as_array()?.iter().map(f32::from_json).collect()
+    }
+}
+
+impl StyleProperty for Vec<String> {
+    const DESCRIPTION: &str = "an array of strings";
+    const INTERPOLATES: bool = false;
+    fn from_json(value: &Value) -> Option<Self> {
+        value.as_array()?.iter().map(String::from_json).collect()
+    }
+}
+
+fn style_value<T: StyleProperty>(
+    block: &Map<String, Value>,
+    name: &str,
+) -> Result<Option<StyleValue<T>>, ExpressionError> {
+    let Some(value) = block.get(name) else {
+        return Ok(None);
+    };
+    if let Some(constant) = T::from_json(value) {
+        return Ok(Some(StyleValue::Literal(constant)));
+    }
+    let expression = match value {
+        Value::Null => return Ok(None),
+        Value::Array(_) => parse_expression(value),
+        Value::Object(function) => parse_zoom_function(function, T::INTERPOLATES),
+        _ => Err(ExpressionError(format!(
+            "{value} is not {}",
+            T::DESCRIPTION
+        ))),
+    };
+    expression
+        .map(|expression| Some(StyleValue::Expression(expression)))
+        .map_err(|error| in_property(name, error))
+}
+
+fn enum_name<'a>(
+    block: &'a Map<String, Value>,
+    name: &str,
+) -> Result<Option<&'a str>, ExpressionError> {
+    match block.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value)),
+        Some(value) => Err(ExpressionError(format!(
+            "{name}: {value} is not a constant string"
+        ))),
+    }
+}
+
+fn icon_offset(layout: &Map<String, Value>) -> Result<Option<[f32; 2]>, ExpressionError> {
+    let Some(value) = layout.get("icon-offset") else {
+        return Ok(None);
+    };
+    match Vec::<f32>::from_json(value).as_deref() {
+        Some([x, y]) => Ok(Some([*x, *y])),
+        _ => Err(ExpressionError(format!(
+            "icon-offset: {value} is not two constant numbers"
+        ))),
     }
 }
 
@@ -281,91 +444,17 @@ fn parse_icon_anchor(s: &str) -> IconAnchor {
     }
 }
 
-/// Parse a CSS color string (#rgb, #rrggbb, #rrggbbaa, or named colors).
-fn parse_css_color(s: &str) -> Option<Color> {
-    let s = s.trim();
-
-    // Named colors
-    match s.to_lowercase().as_str() {
-        "red" => return Some(Color::rgb(255, 0, 0)),
-        "green" => return Some(Color::rgb(0, 128, 0)),
-        "blue" => return Some(Color::rgb(0, 0, 255)),
-        "white" => return Some(Color::rgb(255, 255, 255)),
-        "black" => return Some(Color::rgb(0, 0, 0)),
-        "yellow" => return Some(Color::rgb(255, 255, 0)),
-        "cyan" => return Some(Color::rgb(0, 255, 255)),
-        "magenta" => return Some(Color::rgb(255, 0, 255)),
-        "transparent" => return Some(Color::rgba(0, 0, 0, 0)),
-        _ => {}
-    }
-
-    // Hex colors
-    if let Some(hex) = s.strip_prefix('#') {
-        return parse_hex_color(hex);
-    }
-
-    // rgba(r, g, b, a) and rgb(r, g, b)
-    if let Some(inner) = s.strip_prefix("rgba(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').collect();
-        if parts.len() == 4 {
-            let r = parts[0].trim().parse::<u8>().ok()?;
-            let g = parts[1].trim().parse::<u8>().ok()?;
-            let b = parts[2].trim().parse::<u8>().ok()?;
-            let a = (parts[3].trim().parse::<f32>().ok()? * 255.0) as u8;
-            return Some(Color::rgba(r, g, b, a));
-        }
-    }
-    if let Some(inner) = s.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-        let parts: Vec<&str> = inner.split(',').collect();
-        if parts.len() == 3 {
-            let r = parts[0].trim().parse::<u8>().ok()?;
-            let g = parts[1].trim().parse::<u8>().ok()?;
-            let b = parts[2].trim().parse::<u8>().ok()?;
-            return Some(Color::rgb(r, g, b));
-        }
-    }
-
-    None
-}
-
-fn parse_hex_color(hex: &str) -> Option<Color> {
-    if !hex.is_ascii() {
-        return None;
-    }
-    match hex.len() {
-        3 => {
-            let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
-            let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
-            let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
-            Some(Color::rgb(r, g, b))
-        }
-        6 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            Some(Color::rgb(r, g, b))
-        }
-        8 => {
-            let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-            let a = u8::from_str_radix(&hex[6..8], 16).ok()?;
-            Some(Color::rgba(r, g, b, a))
-        }
-        _ => None,
-    }
-}
-
-/// Public accessor for CSS color parsing (used by the expression module).
-pub fn parse_css_color_pub(s: &str) -> Option<Color> {
-    parse_css_color(s)
+pub fn parse_css_color(text: &str) -> Option<Color> {
+    let color::Rgba8 { r, g, b, a } = color::parse_color(text.trim())
+        .ok()?
+        .to_alpha_color::<color::Srgb>()
+        .to_rgba8();
+    Some(Color::rgba(r, g, b, a))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::expr::StyleValue;
-
     #[test]
     fn parse_hex_colors() {
         assert_eq!(parse_css_color("#ff0000"), Some(Color::rgb(255, 0, 0)));
@@ -394,7 +483,7 @@ mod tests {
         );
         assert_eq!(
             parse_css_color("rgba(255, 0, 0, 0.5)"),
-            Some(Color::rgba(255, 0, 0, 127))
+            Some(Color::rgba(255, 0, 0, 128))
         );
     }
 
@@ -405,6 +494,7 @@ mod tests {
             "layers": [
                 {
                     "id": "points",
+                    "type": "circle",
                     "source": "my-source",
                     "paint": {
                         "circle-color": "#ff0000",
@@ -431,14 +521,20 @@ mod tests {
             "layers": [
                 {
                     "id": "fill-layer",
+                    "type": "fill",
+                    "source": "my-source",
                     "paint": { "fill-color": "blue" }
                 },
                 {
                     "id": "line-layer",
+                    "type": "line",
+                    "source": "my-source",
                     "paint": { "line-color": "#00ff00", "line-width": 2.0 }
                 },
                 {
                     "id": "label-layer",
+                    "type": "symbol",
+                    "source": "my-source",
                     "paint": { "text-color": "white" },
                     "layout": { "text-field": "{name}", "text-size": 14.0 }
                 }
@@ -465,6 +561,8 @@ mod tests {
             "layers": [
                 {
                     "id": "pins",
+                    "type": "symbol",
+                    "source": "my-source",
                     "layout": {
                         "icon-image": "pin",
                         "icon-size": 2.0,
@@ -493,6 +591,8 @@ mod tests {
             "layers": [
                 {
                     "id": "pins",
+                    "type": "symbol",
+                    "source": "my-source",
                     "layout": {
                         "icon-image": "pin",
                         "icon-rotate": ["get", "heading"]
@@ -511,7 +611,7 @@ mod tests {
     fn icon_placement_defaults() {
         let json = r##"{
             "layers": [
-                { "id": "pins", "layout": { "icon-image": "pin" } }
+                { "id": "pins", "type": "symbol", "source": "my-source", "layout": { "icon-image": "pin" } }
             ]
         }"##;
         let style = parse_style(json).unwrap();
@@ -525,6 +625,117 @@ mod tests {
     fn unknown_icon_anchor_falls_back_to_center() {
         assert_eq!(parse_icon_anchor("nonsense"), IconAnchor::Center);
         assert_eq!(parse_icon_anchor("top-right"), IconAnchor::TopRight);
+    }
+
+    fn error_of(layer: &str) -> String {
+        parse_style(&format!(r#"{{"layers": [{layer}]}}"#))
+            .unwrap_err()
+            .to_string()
+    }
+
+    #[test]
+    fn what_cannot_be_drawn_is_an_error_with_the_layer_id() {
+        let filtered = |filter: &str| {
+            error_of(&format!(
+                r#"{{"id": "roads", "type": "line", "source": "map", "filter": {filter}}}"#
+            ))
+        };
+        for (error, reason) in [
+            (filtered(r#"["within", {}]"#), "within"),
+            (filtered(r#"["==", "$id", 7]"#), "$id"),
+            (filtered(r#"["==", ["id"], 7]"#), "\"id\""),
+            (filtered(r#"["near", "kind", "highway"]"#), "near"),
+            (
+                filtered(r#"["all", ["==", ["get", "a"], 1], ["==", "kind", "rail"]]"#),
+                "two constants",
+            ),
+            (
+                error_of(
+                    r#"{"id": "roads", "type": "line", "source": "map",
+                        "paint": {"line-width": ["*", 2, ["accumulated"]]}}"#,
+                ),
+                "line-width: expression operator \"accumulated\"",
+            ),
+            (
+                error_of(
+                    r#"{"id": "roads", "type": "line", "source": "map",
+                        "paint": {"line-color": "no such color"}}"#,
+                ),
+                "no such color",
+            ),
+            (
+                error_of(r#"{"id": "roads", "type": "raster", "source": "map"}"#),
+                "raster",
+            ),
+            (error_of(r#"{"id": "roads", "source": "map"}"#), "no type"),
+            (error_of(r#"{"id": "roads", "type": "line"}"#), "no source"),
+        ] {
+            assert!(error.starts_with("layer \"roads\": "), "{error}");
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn stop_functions_follow_the_zoom() {
+        let style = parse_style(
+            r##"{"layers": [{
+                "id": "roads", "type": "line", "source": "map",
+                "paint": {
+                    "line-width": {"base": 2, "stops": [[5, 0], [15, 1023]]},
+                    "line-color": {"stops": [[0, "#000"], [10, "#fff"]]},
+                    "line-dasharray": {"stops": [[0, [1, 0]], [10, [2, 1]]]}
+                }
+            }]}"##,
+        )
+        .unwrap();
+        let layer = &style.layers[0];
+        let properties = std::collections::HashMap::new();
+        let at = |zoom| EvalContext {
+            properties: &properties,
+            zoom,
+            geometry_type: "LineString",
+        };
+        let width = layer.stroke_width.as_ref().unwrap();
+        assert_eq!(width.resolve(&at(2.0)), Some(0.0));
+        // 1023 * (2^5 - 1) / (2^10 - 1)
+        assert_eq!(width.resolve(&at(10.0)), Some(31.0));
+        assert_eq!(
+            layer.stroke_color.as_ref().unwrap().resolve(&at(5.0)),
+            Some(Color::rgb(128, 128, 128))
+        );
+        let dashes = layer.line_dasharray.as_ref().unwrap();
+        assert_eq!(dashes.resolve(&at(9.9)), Some(vec![1.0, 0.0]));
+        assert_eq!(dashes.resolve(&at(10.0)), Some(vec![2.0, 1.0]));
+    }
+
+    #[test]
+    fn a_layer_draws_from_its_min_zoom_up_to_its_max_zoom() {
+        let layer = Layer {
+            min_zoom: Some(5.0),
+            max_zoom: Some(12.0),
+            ..Layer::new("roads", LayerType::Line)
+        };
+        let drawn = [4.9, 5.0, 11.9, 12.0].map(|zoom| layer.draws_at_zoom(zoom));
+        assert_eq!(drawn, [false, true, true, false]);
+        let hidden = Layer {
+            visible: false,
+            ..layer
+        };
+        assert!(!hidden.draws_at_zoom(5.0));
+    }
+
+    #[test]
+    fn only_source_is_an_error_when_the_layers_name_two() {
+        let style = parse_style(
+            r#"{"layers": [
+                {"id": "a", "type": "line", "source": "streets"},
+                {"id": "b", "type": "line", "source": "streets"},
+                {"id": "c", "type": "line", "source": "terrain"}
+            ]}"#,
+        )
+        .unwrap();
+        let error = style.only_source().unwrap_err().to_string();
+        assert!(error.contains("streets, terrain"), "{error}");
     }
 
     #[test]
