@@ -93,6 +93,7 @@ Features carry their properties, so `{property}` label tokens and data-driven ex
 | `jung-esri` | Esri `drawingInfo` to Mapbox GL style translator, with a loss report |
 | `jung-vello` | Builds a `vello::Scene` for the caller to render with wgpu |
 | `jung-wasm` | WebAssembly bindings for browser-side rendering |
+| `jung-classification-wasm` | Natural breaks and standard deviation classes for the browser, 30 kB, used by ViewTopia's style editor |
 | `jung-cli` | Command-line tool for batch rendering |
 
 ### Module Map
@@ -489,7 +490,7 @@ Jung is a library, not a compose service.
 - **[Ptolemy](https://github.com/GeoLang/ptolemy)** uses `jung-esri` to translate an ArcGIS `drawingInfo` into Mapbox GL style layers on `GET /datasets/{id}/style`.
 - **[TerraVista](https://github.com/GeoLang/terravista)** uses `jung-mvt` to decode vector tiles and `jung-style` to read and evaluate style documents.
 - **[Fenestra](https://github.com/GeoLang/fenestra)** encodes its OGC API vector tiles with `jung-mvt` from jung `master`. It can also build a Vello scene behind its optional `vello` feature, pinned to jung `v0.1.0`. The platform deploy does not enable that feature.
-- **[ViewTopia](https://github.com/GeoLang/viewtopia)** does not import `jung-wasm`. Client styling is MapLibre / Cesium.
+- **[ViewTopia](https://github.com/GeoLang/viewtopia)** does not import `jung-wasm`. Client styling is MapLibre / Cesium. Its style editor takes natural breaks and standard deviation classes from `jung-classification-wasm`.
 
 `Renderer` draws points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the `text-*` properties when the caller supplies a font. The label path uses `text.rs`, `label_priority.rs` and `curved_label.rs`. The other `jung-core` modules (anti-aliasing, symbols, MIL-STD, maritime, topographic, heatmap, clustering, classification, temporal, extrusion, tiling, rules, layout) are library code with their own tests that nothing on the default render path calls. Two `ogc` functions are called from outside: `jung-cli` computes its default bbox with `envelope`, and `jung-vello` places polygon labels with `polygon_centroid`.
 

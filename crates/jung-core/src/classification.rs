@@ -75,109 +75,23 @@ impl ClassBreaks {
         }
     }
 
-    /// Compute natural breaks (Jenks) using the Fisher-Jenks algorithm.
     pub fn natural_breaks(values: &[f64], num_classes: usize) -> Self {
-        let mut sorted: Vec<f64> = values.to_vec();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        sorted.dedup();
-        let n = sorted.len();
-
-        if n <= num_classes {
-            // Fewer unique values than classes
-            let breaks = sorted[1..].to_vec();
-            return Self {
-                breaks,
-                method: ClassificationMethod::NaturalBreaks,
-            };
-        }
-
-        // Fisher-Jenks: dynamic programming approach
-        let k = num_classes;
-        let mut mat1 = vec![vec![0usize; k]; n]; // lower class limits
-        let mut mat2 = vec![vec![f64::MAX; k]; n]; // variance combinations
-
-        // Initialize first column (1 class)
-        for i in 0..n {
-            let mut sum = 0.0;
-            let mut sum_sq = 0.0;
-            for val in sorted.iter().take(i + 1) {
-                sum += val;
-                sum_sq += val * val;
-            }
-            let mean = sum / (i + 1) as f64;
-            mat2[i][0] = sum_sq - sum * mean;
-            mat1[i][0] = 0;
-        }
-
-        // Fill remaining columns
-        for j in 1..k {
-            for i in j..n {
-                let mut best_variance = f64::MAX;
-                let mut best_lower = j;
-
-                let mut sum = 0.0;
-                let mut sum_sq = 0.0;
-                for m in (j..=i).rev() {
-                    sum += sorted[m];
-                    sum_sq += sorted[m] * sorted[m];
-                    let count = (i - m + 1) as f64;
-                    let mean = sum / count;
-                    let variance = sum_sq - sum * mean;
-
-                    if m > 0 {
-                        let total = variance + mat2[m - 1][j - 1];
-                        if total < best_variance {
-                            best_variance = total;
-                            best_lower = m;
-                        }
-                    } else {
-                        let total = variance;
-                        if total < best_variance {
-                            best_variance = total;
-                            best_lower = 0;
-                        }
-                    }
-                }
-                mat2[i][j] = best_variance;
-                mat1[i][j] = best_lower;
-            }
-        }
-
-        // Extract breaks from lower class limits
-        let mut breaks = Vec::with_capacity(k - 1);
-        let mut idx = n - 1;
-        for j in (1..k).rev() {
-            let lower = mat1[idx][j];
-            breaks.push(sorted[lower]);
-            if lower > 0 {
-                idx = lower - 1;
-            }
-        }
-        breaks.reverse();
-
         Self {
-            breaks,
+            breaks: natural_class_starts(values, num_classes),
             method: ClassificationMethod::NaturalBreaks,
         }
     }
 
-    /// Compute standard deviation breaks.
-    pub fn standard_deviation(values: &[f64], num_std: f64) -> Self {
-        let n = values.len() as f64;
-        let mean = values.iter().sum::<f64>() / n;
-        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
-        let std_dev = variance.sqrt();
-
-        let mut breaks = Vec::new();
-        let mut v = mean - num_std * std_dev;
-        let step = std_dev;
-        while v < mean + num_std * std_dev + step * 0.5 {
-            breaks.push(v);
-            v += step;
-        }
-
+    pub fn standard_deviation(values: &[f64], deviations_each_side: usize) -> Self {
+        let count = values.len() as f64;
+        let mean = values.iter().sum::<f64>() / count;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / count;
+        let deviation = variance.sqrt();
+        let side = deviations_each_side as i64;
         Self {
-            breaks,
+            breaks: (-side..=side)
+                .map(|step| mean + step as f64 * deviation)
+                .collect(),
             method: ClassificationMethod::StandardDeviation,
         }
     }
@@ -191,6 +105,98 @@ impl ClassBreaks {
             method: ClassificationMethod::Manual,
         }
     }
+}
+
+struct SquaredDeviations {
+    counts: Vec<f64>,
+    sums: Vec<f64>,
+    squares: Vec<f64>,
+}
+
+impl SquaredDeviations {
+    fn new(distinct: &[(f64, f64)]) -> Self {
+        let total: f64 = distinct.iter().map(|(_, count)| count).sum();
+        let mean = distinct
+            .iter()
+            .map(|(value, count)| value * count / total)
+            .sum::<f64>();
+        let mut deviations = Self {
+            counts: vec![0.0],
+            sums: vec![0.0],
+            squares: vec![0.0],
+        };
+        let (mut counted, mut sum, mut square) = (0.0, 0.0, 0.0);
+        for (value, count) in distinct {
+            // f64 squares of values far from zero lose the digits in which the classes differ
+            let offset = value - mean;
+            counted += count;
+            sum += count * offset;
+            square += count * offset * offset;
+            deviations.counts.push(counted);
+            deviations.sums.push(sum);
+            deviations.squares.push(square);
+        }
+        deviations
+    }
+
+    fn within(&self, first: usize, last: usize) -> f64 {
+        let count = self.counts[last + 1] - self.counts[first];
+        let sum = self.sums[last + 1] - self.sums[first];
+        let square = self.squares[last + 1] - self.squares[first];
+        (square - sum * sum / count).max(0.0)
+    }
+}
+
+fn natural_class_starts(values: &[f64], num_classes: usize) -> Vec<f64> {
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let distinct: Vec<(f64, f64)> = sorted
+        .chunk_by(|left, right| left == right)
+        .map(|equal| (equal[0], equal.len() as f64))
+        .collect();
+    if distinct.len() <= num_classes {
+        return distinct.iter().skip(1).map(|(value, _)| *value).collect();
+    }
+    let deviations = SquaredDeviations::new(&distinct);
+    let last = distinct.len() - 1;
+    let mut costs: Vec<f64> = (0..=last).map(|end| deviations.within(0, end)).collect();
+    let mut starts_by_class: Vec<Vec<usize>> = Vec::new();
+    for class in 1..num_classes {
+        let mut next_costs = vec![f64::INFINITY; distinct.len()];
+        let mut starts = vec![0; distinct.len()];
+        // Fisher's best start of the last class never moves back as values are added
+        let mut ranges = vec![(class, last, class, last)];
+        while let Some((low, high, first_start, last_start)) = ranges.pop() {
+            let middle = low + (high - low) / 2;
+            for start in first_start..=last_start.min(middle) {
+                let cost = costs[start - 1] + deviations.within(start, middle);
+                if cost < next_costs[middle] {
+                    next_costs[middle] = cost;
+                    starts[middle] = start;
+                }
+            }
+            if middle > low {
+                ranges.push((low, middle - 1, first_start, starts[middle]));
+            }
+            if middle < high {
+                ranges.push((middle + 1, high, starts[middle], last_start));
+            }
+        }
+        costs = next_costs;
+        starts_by_class.push(starts);
+    }
+    let mut end = last;
+    let mut breaks: Vec<f64> = starts_by_class
+        .iter()
+        .rev()
+        .map(|starts| {
+            let start = starts[end];
+            end = start - 1;
+            distinct[start].0
+        })
+        .collect();
+    breaks.reverse();
+    breaks
 }
 
 /// A color ramp: maps class indices to colors.
@@ -722,11 +728,72 @@ mod tests {
     }
 
     #[test]
-    fn standard_deviation_breaks() {
-        let values: Vec<f64> = (0..100).map(|i| i as f64).collect();
-        let cb = ClassBreaks::standard_deviation(&values, 2.0);
-        // Should produce breaks at mean ± 1σ and ± 2σ
-        assert!(cb.breaks.len() >= 3);
+    fn standard_deviation_breaks_are_whole_deviations_from_the_mean() {
+        // mean 5, deviation 2
+        let values = [2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0];
+        let breaks = ClassBreaks::standard_deviation(&values, 2).breaks;
+        assert_eq!(breaks, [1.0, 3.0, 5.0, 7.0, 9.0]);
+    }
+
+    #[test]
+    fn natural_breaks_count_every_repeat_of_a_value() {
+        let mut values = vec![0.0; 50];
+        values.extend([1.0; 50]);
+        values.extend([3.0, 4.5]);
+        assert_eq!(ClassBreaks::natural_breaks(&values, 3).breaks, [1.0, 3.0]);
+    }
+
+    #[test]
+    fn natural_breaks_have_the_least_deviation_of_all_choices() {
+        // a fixed multiplicative sequence, far from zero
+        let mut state = 7_u64;
+        let values: Vec<f64> = (0..60)
+            .map(|_| {
+                state = state * 48_271 % 2_147_483_647;
+                4e6 + (state % 97) as f64 / 7.0
+            })
+            .collect();
+        let deviation = |breaks: &[f64]| -> f64 {
+            let classes = ClassBreaks::manual(breaks.to_vec());
+            (0..classes.num_classes())
+                .map(|class| {
+                    let inside: Vec<f64> = values
+                        .iter()
+                        .copied()
+                        .filter(|value| classes.classify(*value) == class)
+                        .collect();
+                    let mean = inside.iter().sum::<f64>() / inside.len().max(1) as f64;
+                    inside
+                        .iter()
+                        .map(|value| (value - mean).powi(2))
+                        .sum::<f64>()
+                })
+                .sum()
+        };
+        let mut least = f64::INFINITY;
+        for &first in &values {
+            for &second in &values {
+                for &third in &values {
+                    if first < second && second < third {
+                        least = least.min(deviation(&[first, second, third]));
+                    }
+                }
+            }
+        }
+        let found = ClassBreaks::natural_breaks(&values, 4).breaks;
+        assert_eq!(found.len(), 3);
+        assert!(
+            (deviation(&found) - least).abs() < 1e-6 * least,
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn natural_breaks_of_few_values_have_a_class_for_each() {
+        let breaks = |values: &[f64]| ClassBreaks::natural_breaks(values, 5).breaks;
+        assert_eq!(breaks(&[3.0, 1.0, 3.0, 2.0]), [2.0, 3.0]);
+        assert_eq!(breaks(&[4.0, 4.0]), [0.0; 0]);
+        assert_eq!(breaks(&[]), [0.0; 0]);
     }
 
     #[test]

@@ -531,6 +531,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "jung-classification-wasm"
+version = "0.2.0"
+dependencies = [
+ "jung-core",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "jung-cli"
 version = "0.2.0"
 dependencies = [
