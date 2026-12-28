@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- 2026-12-28: `jung-classification-wasm` with `naturalBreaks` and
+  `standardDeviationBreaks` for the browser, 30 kB.
 - 2026-12-23: `fill-opacity`, `circle-opacity` and `background` layers.
   `jung-vello` applies `line-opacity`, which it ignored.
 - 2026-12-23: stop functions, the operators `in`, `length`, `format` and
@@ -14,6 +16,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- 2026-12-28: `ClassBreaks::standard_deviation` takes a whole number of
+  deviations on each side of the mean.
 - 2026-12-23: a style layer draws only the features that match its `source`,
   `source-layer`, `type`, `filter`, zoom range and `visibility`.
 - 2026-12-23: `Renderer` and `SceneBuilder::build` take `SourceFeatures`, and
@@ -24,6 +28,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- 2026-12-28: `natural_breaks` counts every repeat of a value. It counted
+  equal values once, which moved the breaks.
 - 2026-12-23: dash lengths are multiples of the line width, and a dash pattern
   of zeros no longer loops forever.
 - 2026-12-17: style expressions keep text as text. `["==", ["get", "class"],
