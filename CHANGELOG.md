@@ -45,6 +45,8 @@ All notable changes to this project will be documented in this file.
 
 ### Removed
 
+- 2026-12-30: the `clustering`, `heatmap` and `temporal` modules, and contours and hillshade
+  in `topographic`, which nothing called.
 - 2026-12-17: `jung_core::sld`, `jung_core::ogc::parse_wkt` and
   `jung_style::functions::evaluate_with_functions`. Nothing called them. The SLD
   reader ignored filters, `parse_wkt` gave no polygons for a `MULTIPOLYGON`, and

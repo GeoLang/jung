@@ -26,15 +26,12 @@ Jung renders geospatial features with a Mapbox GL style into RGBA pixels, or int
 ### Advanced Symbology
 - **Graduated/Classified**: equal interval, quantile, natural breaks (Fisher-Jenks), standard deviation, manual classification with color ramps, and `gdaldem color-relief` colour files (`ColorFile`, `ValueRamp`) with interpolated, exact or nearest stops, percent stops and an `nv` nodata colour
 - **Proportional Symbols**: Flannery scaling (perceptual), data-driven size mapping
-- **Heatmap**: Gaussian kernel density estimation, configurable radius/intensity, weighted points
-- **Temporal Animation**: time-range filtering, keyframe generation, trajectory interpolation, easing functions (linear, ease-in, ease-out, ease-in-out)
 - **3D Extrusion**: pseudo-3D building rendering, directional lighting, painter's algorithm
-- **Clustering**: grid-based spatial hashing, hierarchical multi-zoom, DBSCAN density-based
 
 ### Specialized Symbology
 - **MIL-STD-2525**: 15-character SIDC parsing, affiliation-based frame shapes (rectangle/diamond/square/circle), color coding, status indicators (planned/destroyed). There is no glyph set: the entity code is parsed and never drawn, so every unit of a given affiliation renders as the same empty frame. Echelon, task force and feint/dummy are parsed and never drawn. Which 2525 revision the SIDC layout follows is inconsistent in the code, treat the parser as unversioned
 - **Maritime S-52/S-57**: IHO color palettes (day/dusk/night modes), depth zone classification, chart symbols (buoys, soundings), safety depth highlighting
-- **Topographic**: contour lines (index/intermediate/supplementary), analytical hillshading (Horn's method), hypsometric tinting (elevation-to-color)
+- **Topographic**: hypsometric tinting (elevation-to-color)
 - **Rule-Based Cascading**: multiple rules per feature with priority cascade, zoom-bounded rules, expression-based filters, source tracking for debugging
 
 ### GPU Rendering
@@ -112,13 +109,10 @@ jung-core/
 ├── curved_label.rs     Text along line geometries
 ├── mvt.rs              jung-mvt tiles normalised into engine coordinates
 ├── classification.rs   Data classification and color ramps
-├── clustering.rs       Point clustering (grid, hierarchical, DBSCAN)
-├── heatmap.rs          Kernel density heatmap
-├── temporal.rs         Time-based animation and trajectories
 ├── extrusion.rs        Pseudo-3D building rendering
 ├── milstd2525.rs       MIL-STD-2525 military symbology
 ├── maritime.rs         S-52/S-57 nautical chart symbology
-├── topographic.rs      Contours, hillshade, hypsometric tinting
+├── topographic.rs      Hypsometric tinting
 ├── ogc.rs              OGC WKT/WKB, filter predicates, Simple Features ops
 ├── rules.rs            Rule-based cascading style engine
 ├── tiling.rs           XYZ slippy-map tile addressing and per-tile filtering
@@ -232,19 +226,6 @@ let params = ChartParams {
     ..Default::default()
 };
 render_depth_area(&mut buffer, &polygon, &bbox, 5.0, &params);
-```
-
-### Hillshade
-
-```rust
-use jung_core::topographic::{HillshadeParams, compute_hillshade, apply_hillshade};
-
-let shade = compute_hillshade(&dem_data, width, height, cell_size, &HillshadeParams {
-    azimuth: 315.0,
-    altitude: 45.0,
-    z_factor: 2.0,
-});
-apply_hillshade(&mut buffer, &shade, 0.5);
 ```
 
 ### Labels
@@ -492,7 +473,7 @@ Jung is a library, not a compose service.
 - **[Fenestra](https://github.com/GeoLang/fenestra)** encodes its OGC API vector tiles with `jung-mvt` from jung `master`. It can also build a Vello scene behind its optional `vello` feature, pinned to jung `v0.1.0`. The platform deploy does not enable that feature.
 - **[ViewTopia](https://github.com/GeoLang/viewtopia)** does not import `jung-wasm`. Client styling is MapLibre / Cesium. Its style editor takes natural breaks and standard deviation classes from `jung-classification-wasm`.
 
-`Renderer` draws points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the `text-*` properties when the caller supplies a font. The label path uses `text.rs`, `label_priority.rs` and `curved_label.rs`. The other `jung-core` modules (anti-aliasing, symbols, MIL-STD, maritime, topographic, heatmap, clustering, classification, temporal, extrusion, tiling, rules, layout) are library code with their own tests that nothing on the default render path calls. Two `ogc` functions are called from outside: `jung-cli` computes its default bbox with `envelope`, and `jung-vello` places polygon labels with `polygon_centroid`.
+`Renderer` draws points, lines and polygons from a Mapbox GL style, with hard-edged integer rasterization, plus labels from the `text-*` properties when the caller supplies a font. The label path uses `text.rs`, `label_priority.rs` and `curved_label.rs`. The other `jung-core` modules (anti-aliasing, symbols, MIL-STD, maritime, topographic, classification, extrusion, tiling, rules, layout) are library code with their own tests that nothing on the default render path calls. Two `ogc` functions are called from outside: `jung-cli` computes its default bbox with `envelope`, and `jung-vello` places polygon labels with `polygon_centroid`.
 
 ## License
 

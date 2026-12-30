@@ -9,11 +9,9 @@
 #![allow(clippy::manual_checked_ops)]
 
 pub mod classification;
-pub mod clustering;
 pub mod extrusion;
 pub mod geojson;
 pub mod geometry;
-pub mod heatmap;
 pub mod layout;
 pub mod line;
 pub mod maritime;
@@ -22,7 +20,6 @@ pub mod milstd2525;
 pub mod polygon;
 pub mod renderer;
 pub mod rules;
-pub mod temporal;
 pub mod topographic;
 
 pub mod antialias;
